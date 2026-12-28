@@ -3257,7 +3257,7 @@ s32 load_game_config_file(void)
       option_screen_scale   = file_options[0] % 4;
       option_screen_mag     = file_options[1] % 201;
       option_screen_filter  = file_options[2] % 4;
-      option_frameskip_type  = file_options[3] % 3;
+      option_frameskip_type  = file_options[3] % 4;  // Auto, Manual, Off, Smart
       option_frameskip_value = file_options[4];
       option_clock_speed     = file_options[5] % 4;
       option_sound_volume   = file_options[6] % 11;
@@ -3322,7 +3322,7 @@ s32 load_config_file(void)
       option_screen_mag     = file_options[1] % 201;
       option_screen_filter  = file_options[2] % 4;
       psp_fps_debug       = file_options[3] % 2;
-      option_frameskip_type  = file_options[4] % 3;
+      option_frameskip_type  = file_options[4] % 4;  // Auto, Manual, Off, Smart
       option_frameskip_value = file_options[5];
       option_clock_speed     = file_options[6] % 4;
       option_sound_volume   = file_options[7] % 11;
