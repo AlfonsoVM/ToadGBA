@@ -476,9 +476,9 @@ static u32 buffer_length(u32 top, u32 base, u32 length)
 
 
 // Unqueue 1 sample from the base of the DS FIFO and place it on the audio
-// buffer for as many samples as necessary. If the DS FIFO is 16 bytes or
-// smaller and if DMA is enabled for the sound channel initiate a DMA transfer
-// to the DS FIFO.
+// buffer for as many samples as necessary. If the DS FIFO is running low and
+// if DMA is enabled for the sound channel initiate a DMA transfer to the DS
+// FIFO first.
 
 #define RENDER_SAMPLE_NULL()                                                  \
 
@@ -524,6 +524,19 @@ void sound_timer(FIXED08_24 frequency_step, u8 channel)
     return;
   }
 
+  // The hardware requests data when fewer than 4 of the 8 words are left in the
+  // FIFO, not counting the one being played: that is, with 15 bytes or less at the
+  // start of a sample. Requesting it earlier makes the DMA read past the end of the
+  // buffers of games that restart it on time, playing whatever is in there.
+  if (buffer_length(ds->fifo_top, ds->fifo_base, 32) <= 15)
+  {
+    if (dma[1].direct_sound_channel == channel)
+      dma_transfer(dma + 1);
+
+    if (dma[2].direct_sound_channel == channel)
+      dma_transfer(dma + 2);
+  }
+
   FIXED08_24 fifo_fractional = ds->fifo_fractional;
   u32 fifo_base = ds->fifo_base;
   u32 buffer_index = ds->buffer_index;
@@ -532,8 +545,12 @@ void sound_timer(FIXED08_24 frequency_step, u8 channel)
 
   current_sample = ds->fifo[fifo_base] << 4;
 
-  ds->fifo[fifo_base] = 0;
-  fifo_base = (fifo_base + 1) & 31;  // Use mask instead of modulo
+  // An empty FIFO plays silence, and must not run past fifo_top
+  if (fifo_base != ds->fifo_top)
+  {
+    ds->fifo[fifo_base] = 0;
+    fifo_base = (fifo_base + 1) & 31;  // Use mask instead of modulo
+  }
 
 #ifdef FAST_AUDIO_MODE
   // Skip interpolation in fast mode - just use current sample
@@ -577,15 +594,6 @@ void sound_timer(FIXED08_24 frequency_step, u8 channel)
   ds->buffer_index = buffer_index;
   ds->fifo_base = fifo_base;
   ds->fifo_fractional = fifo_fractional - U32_TO_FP08_24(1);
-
-  if (buffer_length(ds->fifo_top, ds->fifo_base, 32) <= 16)
-  {
-    if (dma[1].direct_sound_channel == channel)
-      dma_transfer(dma + 1);
-
-    if (dma[2].direct_sound_channel == channel)
-      dma_transfer(dma + 2);
-  }
 }
 
 
