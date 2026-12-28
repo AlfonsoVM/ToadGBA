@@ -845,11 +845,9 @@ static void load_bios_file(void)
 
   sprintf(filename, "%sgba_bios.bin", main_path);
 
+  // The original BIOS is optional
   if (load_bios(filename) < 0)
-  {
-    error_msg(MSG[MSG_ERR_BIOS_NONE], CONFIRMATION_QUIT);
-    quit();
-  }
+    load_free_bios();
 }
 
 static void setup_main(void)

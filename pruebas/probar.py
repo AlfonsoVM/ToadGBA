@@ -54,7 +54,8 @@ def ejecutar(nombre, rom, modelo, a, trabajo):
         (d / s).mkdir(parents=True)
     for f in ("EBOOT.PBP", "ToadGBA.prx"):
         shutil.copy(a.build / f, d)
-    shutil.copy(a.bios, d / "gba_bios.bin")
+    if a.bios:
+        shutil.copy(a.bios, d / "gba_bios.bin")
     (d / "roms/t.gba").write_bytes(rom.read_bytes().ljust(1 << 20, b"\0"))
     # La v1.0.43 recorta el último carácter si las líneas no acaban en CRLF
     (d / "dir.ini").write_bytes(b"".join(
@@ -89,7 +90,7 @@ def main():
     p.add_argument("--build", type=Path, required=True)
     p.add_argument("--ppsspp", type=Path, required=True)
     p.add_argument("--roms", type=Path, required=True)
-    p.add_argument("--bios", type=Path, required=True)
+    p.add_argument("--bios", type=Path, help="solo para versiones sin BIOS incluida")
     p.add_argument("--salida", type=Path, default=Path("resultado-pruebas"))
     p.add_argument("--actualizar", action="store_true")
     a = p.parse_args()
