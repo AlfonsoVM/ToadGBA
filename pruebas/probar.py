@@ -18,6 +18,7 @@ PRUEBAS = {
     "hello": "ppu/hello.gba", "shades": "ppu/shades.gba", "stripes": "ppu/stripes.gba",
     "sram": "save/sram.gba", "flash64": "save/flash64.gba",
     "flash128": "save/flash128.gba", "none": "save/none.gba",
+    "flags": None,   # ROM propia, se genera con pruebas/flags/generar.py
 }
 MODELOS = {"1000": 0, "3000": 1}   # PSPModel en ppsspp.ini
 AQUI = Path(__file__).resolve().parent
@@ -85,11 +86,13 @@ def main():
     p.add_argument("--actualizar", action="store_true")
     a = p.parse_args()
     a.salida = a.salida.resolve(); a.salida.mkdir(parents=True, exist_ok=True)
+    flags = a.salida / "flags.gba"
+    subprocess.run([sys.executable, str(AQUI / "flags/generar.py"), str(flags)], check=True)
     filas, fallos = [], 0
     for nombre, ruta in PRUEBAS.items():
         ref = AQUI / "referencias" / f"{nombre}.png"
         for modelo in MODELOS:
-            img, error = ejecutar(nombre, a.roms / ruta, modelo, a, a.salida)
+            img, error = ejecutar(nombre, a.roms / ruta if ruta else flags, modelo, a, a.salida)
             if img and a.actualizar and modelo == "3000":
                 img.save(ref)
             if not error:

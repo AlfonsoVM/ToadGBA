@@ -1411,21 +1411,39 @@ u32 execute_spsr_restore_body(u32 address)
   mips_emit_subu(_rd, _rm, _rn);                                              \
   generate_op_sub_flags_epilogue(_rd);                                        \
 
+/* The carry must not be folded into an operand before computing the flags:
+   0xFFFFFFFF + 1 wraps to 0 and C and V come out wrong.
+   Based on libretro/gpsp 88454e9, as in andymcca/TempGBA4PSP-mod (GPLv2). */
+
 /* SBCS Rd = Rn - <Oprnd> - NOT(Carry) */
 #define generate_op_sbcs_reg(_rd, _rn, _rm)                                   \
   mips_emit_xori(reg_temp, reg_c_cache, 1);                                   \
-  mips_emit_addu(reg_temp, _rm, reg_temp);                                    \
-  generate_op_sub_flags_prologue(_rn, reg_temp);                              \
-  mips_emit_subu(_rd, _rn, reg_temp);                                         \
-  generate_op_sub_flags_epilogue(_rd);                                        \
+  if (check_generate_c_flag != 0)                                             \
+  {                                                                           \
+    /* C = carry in ? (rn >= rm) : (rn > rm) */                               \
+    mips_emit_sltu(reg_c_cache, _rm, _rn);                                    \
+    mips_emit_sltu(reg_rv, _rn, _rm);                                         \
+    mips_emit_xori(reg_rv, reg_rv, 1);                                        \
+    mips_emit_movz(reg_c_cache, reg_rv, reg_temp);                            \
+  }                                                                           \
+  if (check_generate_v_flag != 0)                                             \
+  {                                                                           \
+    mips_emit_xor(reg_v_cache, _rn, _rm);                                     \
+    mips_emit_nor(reg_rv, _rm, reg_zero);                                     \
+  }                                                                           \
+  mips_emit_subu(_rd, _rn, _rm);                                              \
+  mips_emit_subu(_rd, _rd, reg_temp);                                         \
+  if (check_generate_v_flag != 0)                                             \
+  {                                                                           \
+    mips_emit_xor(reg_rv, reg_rv, _rd);                                       \
+    mips_emit_and(reg_v_cache, reg_v_cache, reg_rv);                          \
+    mips_emit_srl(reg_v_cache, reg_v_cache, 31);                              \
+  }                                                                           \
+  generate_op_logic_flags(_rd);                                               \
 
 /* RSCS Rd = <Oprnd> - Rn - NOT(Carry) */
 #define generate_op_rscs_reg(_rd, _rn, _rm)                                   \
-  mips_emit_xori(reg_temp, reg_c_cache, 1);                                   \
-  mips_emit_addu(reg_temp, _rn, reg_temp);                                    \
-  generate_op_sub_flags_prologue(_rm, reg_temp);                              \
-  mips_emit_subu(_rd, _rm, reg_temp);                                         \
-  generate_op_sub_flags_epilogue(_rd);                                        \
+  generate_op_sbcs_reg(_rd, _rm, _rn)                                         \
 
 #define generate_op_adds_reg(_rd, _rn, _rm)                                   \
   generate_add_flags_prologue(_rn, _rm);                                      \
@@ -1433,10 +1451,32 @@ u32 execute_spsr_restore_body(u32 address)
   generate_add_flags_epilogue(_rd);                                           \
 
 #define generate_op_adcs_reg(_rd, _rn, _rm)                                   \
-  mips_emit_addu(reg_temp, _rm, reg_c_cache);                                 \
-  generate_add_flags_prologue(_rn, reg_temp);                                 \
-  mips_emit_addu(_rd, _rn, reg_temp);                                         \
-  generate_add_flags_epilogue(_rd);                                           \
+  if (check_generate_v_flag != 0)                                             \
+  {                                                                           \
+    mips_emit_xor(reg_v_cache, _rn, _rm);                                     \
+    mips_emit_nor(reg_v_cache, reg_v_cache, reg_zero);                        \
+    mips_emit_addu(reg_rv, _rn, reg_zero);                                    \
+  }                                                                           \
+  mips_emit_addu(reg_temp, _rn, _rm);                                         \
+  if (check_generate_c_flag != 0)                                             \
+  {                                                                           \
+    /* carry out of rn + rm */                                                \
+    mips_emit_sltu(reg_a2, reg_temp, _rm);                                    \
+  }                                                                           \
+  mips_emit_addu(_rd, reg_temp, reg_c_cache);                                 \
+  if (check_generate_v_flag != 0)                                             \
+  {                                                                           \
+    mips_emit_xor(reg_rv, reg_rv, _rd);                                       \
+    mips_emit_and(reg_v_cache, reg_v_cache, reg_rv);                          \
+    mips_emit_srl(reg_v_cache, reg_v_cache, 31);                              \
+  }                                                                           \
+  if (check_generate_c_flag != 0)                                             \
+  {                                                                           \
+    /* ... or out of adding the carry in */                                   \
+    mips_emit_sltu(reg_c_cache, _rd, reg_c_cache);                            \
+    mips_emit_or(reg_c_cache, reg_c_cache, reg_a2);                           \
+  }                                                                           \
+  generate_op_logic_flags(_rd);                                               \
 
 #define generate_op_movs_reg(_rd, _rn, _rm)                                   \
   mips_emit_addu(_rd, _rm, reg_zero);                                         \
