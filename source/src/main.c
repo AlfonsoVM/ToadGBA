@@ -73,6 +73,7 @@ u32 option_contrast   = CONTRAST_DEFAULT;
 u32 option_saturation = SATURATION_DEFAULT;
 u32 option_colortemp  = COLORTEMP_DEFAULT;
 u32 option_grid       = GRID_DEFAULT;
+u32 option_frame_blend = 0;  // 0 = off, 1 = on
 u32 option_color_r    = COLOR_RGB_DEFAULT;
 u32 option_color_g    = COLOR_RGB_DEFAULT;
 u32 option_color_b    = COLOR_RGB_DEFAULT;

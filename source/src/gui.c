@@ -22,6 +22,7 @@
 #include <pspiofilemgr.h>
 
 #define GPSP_CONFIG_FILENAME  "toadgba.cfg"
+#define FRAME_BLEND_CONFIG_ON 0x10
 #define GPSP_CONFIG_NUM       (34 + 16) // [0..33] options, [34..49] gamepad (moved: was buggy at 25+i overlapping brightness..grid)
 #define GPSP_GAME_CONFIG_NUM  (7 + 16)
 
@@ -2224,6 +2225,7 @@ u32 menu(void)
     option_contrast            = CONTRAST_DEFAULT;
     option_saturation          = SATURATION_DEFAULT;
     option_colortemp           = COLORTEMP_DEFAULT;
+    option_frame_blend         = 0;
     option_color_r             = COLOR_RGB_DEFAULT;
     option_color_g             = COLOR_RGB_DEFAULT;
     option_color_b             = COLOR_RGB_DEFAULT;
@@ -2260,13 +2262,15 @@ u32 menu(void)
 
     STRING_SELECTION_OPTION(NULL, MSG[MSG_VIDEO_GRID], ((const char*[]){"Off","Subtle","Full GBA"}), &option_grid, GRID_MAX + 1, MSG_HELP_VIDEO_GRID, 10),
 
-    NUMERIC_SELECTION_OPTION(NULL, MSG[MSG_VIDEO_COLOR_R], &option_color_r, COLOR_RGB_MAX + 1, MSG_HELP_VIDEO_COLOR_RGB, 11),
+    {NULL, NULL, NULL, "Frame Blending  : %s", (void*)on_off_options, &option_frame_blend, 2, 0, 11, STRING_SELECTION_OPTION},
 
-    NUMERIC_SELECTION_OPTION(NULL, MSG[MSG_VIDEO_COLOR_G], &option_color_g, COLOR_RGB_MAX + 1, MSG_HELP_VIDEO_COLOR_RGB, 12),
+    NUMERIC_SELECTION_OPTION(NULL, MSG[MSG_VIDEO_COLOR_R], &option_color_r, COLOR_RGB_MAX + 1, MSG_HELP_VIDEO_COLOR_RGB, 12),
 
-    NUMERIC_SELECTION_OPTION(NULL, MSG[MSG_VIDEO_COLOR_B], &option_color_b, COLOR_RGB_MAX + 1, MSG_HELP_VIDEO_COLOR_RGB, 13),
+    NUMERIC_SELECTION_OPTION(NULL, MSG[MSG_VIDEO_COLOR_G], &option_color_g, COLOR_RGB_MAX + 1, MSG_HELP_VIDEO_COLOR_RGB, 13),
 
-    ACTION_OPTION(choose_prev_menu, NULL, MSG[MSG_OPTION_MENU_11], MSG_OPTION_MENU_HELP_11, 14),
+    NUMERIC_SELECTION_OPTION(NULL, MSG[MSG_VIDEO_COLOR_B], &option_color_b, COLOR_RGB_MAX + 1, MSG_HELP_VIDEO_COLOR_RGB, 14),
+
+    ACTION_OPTION(choose_prev_menu, NULL, MSG[MSG_OPTION_MENU_11], MSG_OPTION_MENU_HELP_11, 15),
   };
 
   MAKE_MENU(video, NULL, NULL);
@@ -3205,7 +3209,7 @@ s32 save_config_file(void)
     file_options[26]  = option_contrast;
     file_options[27]  = option_saturation;
     file_options[28]  = option_colortemp;
-    file_options[29]  = 0; // reserved (was sharpness)
+    file_options[29]  = option_frame_blend ? FRAME_BLEND_CONFIG_ON : 0; // was sharpness
     file_options[30]  = option_grid;
     file_options[31]  = option_color_r;
     file_options[32]  = option_color_g;
@@ -3349,7 +3353,8 @@ s32 load_config_file(void)
       option_contrast   = file_options[26] % (CONTRAST_MAX   + 1);
       option_saturation = file_options[27] % (SATURATION_MAX + 1);
       option_colortemp  = file_options[28] % (COLORTEMP_MAX  + 1);
-      // file_options[29] reserved (was sharpness — always ignored)
+      // Slot 29 held the sharpness in old versions, so only accept our own value
+      option_frame_blend = (file_options[29] == FRAME_BLEND_CONFIG_ON);
       option_grid       = file_options[30] % (GRID_MAX       + 1);
       option_color_r    = file_options[31] % (COLOR_RGB_MAX  + 1);
       option_color_g    = file_options[32] % (COLOR_RGB_MAX  + 1);
@@ -3393,6 +3398,7 @@ s32 load_config_file(void)
   option_saturation = SATURATION_DEFAULT;
   option_colortemp  = COLORTEMP_DEFAULT;
   option_grid       = GRID_DEFAULT;
+  option_frame_blend = 0;
   option_button_mapping = 0;  // Default to X/O mapping
   option_resume_on_boot = 0;  // Default to Off
   option_auto_save_state = 0; // Default to Off
