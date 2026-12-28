@@ -20,6 +20,7 @@ PRUEBAS = {
     "flash128": "save/flash128.gba", "none": "save/none.gba",
     "flags": None,     # ROM propia, se genera con pruebas/flags/generar.py
     "fundido": None,   # ROM propia, pruebas/fundido/fundido.s
+    "afin": None,      # ROM propia, pruebas/afin/afin.s
 }
 MODELOS = {"1000": 0, "3000": 1}   # PSPModel en ppsspp.ini
 AQUI = Path(__file__).resolve().parent
@@ -96,7 +97,8 @@ def main():
     a = p.parse_args()
     a.salida = a.salida.resolve(); a.salida.mkdir(parents=True, exist_ok=True)
     subprocess.run([sys.executable, str(AQUI / "flags/generar.py"), str(a.salida / "flags.gba")], check=True)
-    ensamblar(AQUI / "fundido/fundido.s", a.salida / "fundido.gba")
+    for n in ("fundido", "afin"):
+        ensamblar(AQUI / n / f"{n}.s", a.salida / f"{n}.gba")
     filas, fallos = [], 0
     for nombre, ruta in PRUEBAS.items():
         ref = AQUI / "referencias" / f"{nombre}.png"
