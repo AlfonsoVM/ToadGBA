@@ -1,0 +1,68 @@
+name: Compilar
+
+on:
+  pull_request:
+  push:
+    branches: [master, dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compilar-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compilar:
+    name: Compilar EBOOT
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash   # activa pipefail: si falla make, falla el paso
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Preparar el SDK de PSP
+        run: |
+          IMAGEN=$(awk '/^FROM /{print $2; exit}' Dockerfile)
+          docker pull "$IMAGEN"
+          DIGEST=$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGEN")
+          echo "DIGEST=$DIGEST" >> "$GITHUB_ENV"
+          docker build --progress plain -t toadgba-sdk .
+
+      - name: Compilar
+        run: |
+          docker run --rm -v "$PWD:/project" toadgba-sdk bash ./build.sh 2>&1 | tee compilacion.log
+
+      - name: Resumen
+        if: always()
+        run: |
+          {
+            echo "### ToadGBA"
+            echo "- SDK: \`${DIGEST:-desconocido}\`"
+            echo "- Avisos del compilador: $(grep -c 'warning:' compilacion.log 2>/dev/null || true)"
+            for f in build/EBOOT.PBP build/ToadGBA.prx; do
+              if [ -f "$f" ]; then echo "- $f: $(stat -c %s "$f") bytes"; else echo "- $f: NO GENERADO"; fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Guardar el log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: log-compilacion
+          path: compilacion.log
+          if-no-files-found: ignore
+
+      - name: Guardar el emulador
+        uses: actions/upload-artifact@v7
+        with:
+          name: ToadGBA-${{ github.sha }}
+          path: |
+            build/EBOOT.PBP
+            build/ToadGBA.prx
+          if-no-files-found: error
