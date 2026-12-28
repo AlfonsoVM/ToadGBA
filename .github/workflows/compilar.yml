@@ -1,9 +1,8 @@
 name: Compilar
 
 on:
-  pull_request:
   push:
-    branches: [master, desarrollo]
+    branches: ['diagnostico/sdk-diciembre']
   workflow_dispatch:
 
 permissions:
