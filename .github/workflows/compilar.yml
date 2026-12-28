@@ -77,7 +77,6 @@ jobs:
       PPSSPP: v2.0.2
       PPSSPP_SHA: facf1f401c5fe1cf56c66463352c80ec1f2f7419
       ROMS_SHA: a7113b67e63f83a9b321696ddd7042ccfad6c881   # jsmolka/gba-tests (MIT)
-      BIOS_SHA: 61158c3ca38e5742425c65ae3d7080c02f59df57   # Cult-of-GBA/BIOS (MIT)
     defaults:
       run:
         shell: bash
@@ -108,9 +107,9 @@ jobs:
           mkdir -p ~/ppsspp-headless
           cp -r /tmp/ppsspp/b/PPSSPPHeadless /tmp/ppsspp/assets ~/ppsspp-headless/
 
-      - name: Preparar ROMs de prueba y BIOS libres
+      - name: Preparar ROMs de prueba libres
         run: |
-          for x in "jsmolka/gba-tests $ROMS_SHA" "Cult-of-GBA/BIOS $BIOS_SHA"; do
+          for x in "jsmolka/gba-tests $ROMS_SHA"; do
             set -- $x; d=/tmp/$(basename "$1")
             git init -q "$d"; git -C "$d" fetch -q --depth 1 "https://github.com/$1.git" "$2"; git -C "$d" checkout -q FETCH_HEAD
           done
@@ -121,7 +120,7 @@ jobs:
       - name: Probar
         run: |
           python3 pruebas/probar.py --build build-prueba --ppsspp ~/ppsspp-headless/PPSSPPHeadless \
-            --roms /tmp/gba-tests --bios /tmp/BIOS/bios.bin --salida resultado-pruebas
+            --roms /tmp/gba-tests --salida resultado-pruebas
 
       - name: Guardar capturas y logs
         if: always()
