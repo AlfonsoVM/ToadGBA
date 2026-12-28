@@ -3488,7 +3488,20 @@ execute_arm_translate:
   addu $17, $4, $0                # load cycle counter register
   extract_flags
 
+  lw $1, REG_CPSR($16)            # $1 = CPSR
+  andi $1, $1, 0x20               # a loaded state may be in Thumb mode
+  bne $1, $0, 1f
+  nop
+
   jal block_lookup_address_arm    # lookup initial jump address
+  lw $4, REG_PC($16)              # load PC into $4 (delay)
+
+  restore_registers_0             # restore registers 1/2
+  jr $2                           # jump to return
+  restore_registers_1             # restore registers 2/2 (delay)
+
+1:
+  jal block_lookup_address_thumb  # lookup initial jump address
   lw $4, REG_PC($16)              # load PC into $4 (delay)
 
   restore_registers_0             # restore registers 1/2
