@@ -3332,15 +3332,9 @@ s32 parse_config_line(char *current_line, char *current_variable, char *current_
 
   line_ptr_new = skip_spaces(line_ptr_new + 1);
   strcpy(current_value, line_ptr_new);
-  line_ptr_new = current_value + strlen(current_value) - 1;
-  if (*line_ptr_new == '\n')
-  {
-    line_ptr_new--;
-    *line_ptr_new = 0;
-  }
 
-  if (*line_ptr_new == '\r')
-    *line_ptr_new = 0;
+  // Strip the line ending, either LF or CRLF
+  current_value[strcspn(current_value, "\r\n")] = 0;
 
   return 0;
 }
