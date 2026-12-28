@@ -27,6 +27,16 @@ a Alfonso en pocas líneas.
 - El workflow `Compilar` debe estar en verde antes de cualquier merge.
 - Si no puedes compilar en tu entorno, dilo en el PR y espera al workflow.
 
+## Probar
+
+- `pruebas/probar.py` arranca el emulador en PPSSPP con ROMs de prueba libres, como
+  PSP-1000 y como PSP-3000, y compara la pantalla con `pruebas/referencias`.
+- El trabajo `Probar en PPSSPP` debe estar en verde antes de cualquier merge.
+- Las referencias incluyen fallos conocidos de la v1.0.43 (`Failed test N`). Solo se
+  actualizan si el cambio mejora el resultado, en el mismo PR y explicándolo. Nunca
+  para ocultar un fallo.
+- No cambies la versión del SDK del `Dockerfile` sin una prueba en PSP real.
+
 ## Dónde está cada cosa (`source/src`)
 
 - `cpu.c`: dynarec activo, bloques y cachés de traducción.
@@ -42,8 +52,10 @@ a Alfonso en pocas líneas.
   las variables capturadas deben ser `static` y reiniciarse al entrar, y la función
   debe definirse antes del array que la usa como puntero.
 - Al generar o modificar código ejecutable, sincroniza la D-cache e invalida la I-cache.
-- Todo cambio debe tener en cuenta la PSP-1000 (32 MB de RAM). Si aumentas memoria
-  estática, indica cuánta en el PR.
+- ToadGBA debe funcionar igual en todos los modelos: PSP-1000 (32 MB de RAM), 2000,
+  3000, Go y Street. No hagas cambios que beneficien a uno a costa de otro. Si aumentas
+  memoria estática, indica cuánta en el PR. Alfonso prueba en una PSP-3000 (03g), así
+  que lo que dependa de otro modelo queda como "sin probar en consola".
 - No cambies el formato de savestates ni de configuración sin mantener la
   compatibilidad con los existentes.
 - No mezcles una corrección con refactorizaciones, formato o cambios de saltos de línea.
