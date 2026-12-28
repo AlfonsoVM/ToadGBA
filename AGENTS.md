@@ -7,15 +7,15 @@ publica. Escribe los PR, issues y comentarios en español.
 ## Ramas
 
 - `master`: versión publicada. Ningún agente hace push ni merge aquí.
-- `dev`: integración. Todos los PR de agentes van contra `dev`.
-- Cada tarea va en su propia rama, creada desde `dev`, con un solo objetivo.
+- `desarrollo`: integración. Todos los PR de agentes van contra `desarrollo`.
+- Cada tarea va en su propia rama, creada desde `desarrollo`, con un solo objetivo.
 - No uses force-push ni reescribas el historial de ramas ajenas.
 
 ## Papeles
 
 - **Claude** programa: toma una tarea, abre el PR y corrige lo que señale la revisión.
 - **Gemini** revisa: busca errores en el PR y comenta. No edita la rama.
-- **Alfonso** prueba en la PSP. Solo él aprueba el paso de `dev` a `master`.
+- **Alfonso** prueba en la PSP. Solo él aprueba el paso de `desarrollo` a `master`.
 
 Si las dos IA no coinciden tras dos rondas, dejad el PR abierto y explicad la duda
 a Alfonso en pocas líneas.

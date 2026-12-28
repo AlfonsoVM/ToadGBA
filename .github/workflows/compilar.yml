@@ -3,7 +3,7 @@ name: Compilar
 on:
   pull_request:
   push:
-    branches: [master, dev]
+    branches: [master, desarrollo]
   workflow_dispatch:
 
 permissions:
