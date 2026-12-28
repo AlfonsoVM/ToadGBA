@@ -1,0 +1,35 @@
+name: Diagnostico
+on:
+  push:
+    branches: ['diagnostico/**']
+permissions:
+  contents: read
+jobs:
+  comparar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          docker build -q -t sdk .
+          docker run --rm -v "$PWD:/project" sdk bash ./build.sh > c.log 2>&1
+          mkdir n1 n2 rel; cp build/EBOOT.PBP build/ToadGBA.prx n1/; sudo cp source/ToadGBA.elf n1/
+          docker run --rm -v "$PWD:/project" sdk bash ./build.sh > c2.log 2>&1
+          cp build/EBOOT.PBP build/ToadGBA.prx n2/; sudo cp source/ToadGBA.elf n2/
+          for f in EBOOT.PBP ToadGBA.prx; do curl -sSLf -o rel/$f https://github.com/AlfonsoVM/ToadGBA/releases/download/v1.0.43/$f; done
+          echo RESULTADO; sha256sum n1/* n2/* rel/*
+          python3 - <<'P'
+          def d(a,b):
+              x=open(a,'rb').read();y=open(b,'rb').read()
+              i=[k for k,(p,q) in enumerate(zip(x,y)) if p!=q]
+              r=[]
+              for k in i:
+                  if r and k-r[-1][1]<=16: r[-1][1]=k
+                  else: r.append([k,k])
+              print('CMP',a,b,'tam',len(x),len(y),'distintos',len(i),'zonas',len(r),[(hex(s),hex(e)) for s,e in r[:12]])
+          d('n1/ToadGBA.prx','n2/ToadGBA.prx');d('n1/ToadGBA.elf','n2/ToadGBA.elf')
+          d('n1/ToadGBA.prx','rel/ToadGBA.prx');d('n1/EBOOT.PBP','rel/EBOOT.PBP')
+          P
