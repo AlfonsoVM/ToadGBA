@@ -690,6 +690,24 @@ static void synchronize(void)
       skip_next_frame = 1;
   }
 
+  // Frame blending averages the last two frames drawn. The games that need it
+  // alternate two images, so those frames must be one of each kind: skip frames in
+  // pairs, or both would be the same image and the flicker would come back.
+  // Manual frameskip is regular already, and is left as the user set it.
+  static u32 skipped_in_a_row = 0;
+  if ((option_frame_blend != 0) && (synchronize_flag != 0) &&
+      (used_frameskip_type == FRAMESKIP_AUTO || used_frameskip_type == FRAMESKIP_SMART))
+  {
+    if ((skip_next_frame == 0) && ((skipped_in_a_row & 1) != 0))
+      skip_next_frame = 1;
+
+    skipped_in_a_row = (skip_next_frame != 0) ? skipped_in_a_row + 1 : 0;
+  }
+  else
+  {
+    skipped_in_a_row = 0;
+  }
+
   interval_skipped_frames += skip_next_frame;
 }
 
