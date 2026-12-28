@@ -18,7 +18,8 @@ PRUEBAS = {
     "hello": "ppu/hello.gba", "shades": "ppu/shades.gba", "stripes": "ppu/stripes.gba",
     "sram": "save/sram.gba", "flash64": "save/flash64.gba",
     "flash128": "save/flash128.gba", "none": "save/none.gba",
-    "flags": None,   # ROM propia, se genera con pruebas/flags/generar.py
+    "flags": None,     # ROM propia, se genera con pruebas/flags/generar.py
+    "fundido": None,   # ROM propia, pruebas/fundido/fundido.s
 }
 MODELOS = {"1000": 0, "3000": 1}   # PSPModel en ppsspp.ini
 AQUI = Path(__file__).resolve().parent
@@ -36,6 +37,13 @@ def config():
     o[25] = o[26] = 4; o[27] = o[28] = 8
     o[31] = o[32] = o[33] = 4
     return struct.pack("<50I", *o, 14, 4, 5, 15, 6, 7, 1, 2, 0, 3, 9, 8, 0, 1, 2, 3)
+
+
+def ensamblar(fuente, destino):
+    o, elf = destino.with_suffix(".o"), destino.with_suffix(".elf")
+    subprocess.run(["arm-none-eabi-as", "-mcpu=arm7tdmi", "-o", o, fuente], check=True)
+    subprocess.run(["arm-none-eabi-ld", "-Ttext=0x08000000", "-o", elf, o], check=True)
+    subprocess.run(["arm-none-eabi-objcopy", "-O", "binary", elf, destino], check=True)
 
 
 def ejecutar(nombre, rom, modelo, a, trabajo):
@@ -86,13 +94,13 @@ def main():
     p.add_argument("--actualizar", action="store_true")
     a = p.parse_args()
     a.salida = a.salida.resolve(); a.salida.mkdir(parents=True, exist_ok=True)
-    flags = a.salida / "flags.gba"
-    subprocess.run([sys.executable, str(AQUI / "flags/generar.py"), str(flags)], check=True)
+    subprocess.run([sys.executable, str(AQUI / "flags/generar.py"), str(a.salida / "flags.gba")], check=True)
+    ensamblar(AQUI / "fundido/fundido.s", a.salida / "fundido.gba")
     filas, fallos = [], 0
     for nombre, ruta in PRUEBAS.items():
         ref = AQUI / "referencias" / f"{nombre}.png"
         for modelo in MODELOS:
-            img, error = ejecutar(nombre, a.roms / ruta if ruta else flags, modelo, a, a.salida)
+            img, error = ejecutar(nombre, a.roms / ruta if ruta else a.salida / f"{nombre}.gba", modelo, a, a.salida)
             if img and a.actualizar and modelo == "3000":
                 img.save(ref)
             if not error:
