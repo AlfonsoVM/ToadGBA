@@ -125,6 +125,7 @@ u16 vram_metadata [0x18000]; // Video RAM code metadata                192 KiB
                              // Total                                  768 KiB
 
 u32 bios_read_protect;
+static u8 bios_is_free = 0;
 
 u32 iwram_control;
 u8 *io_readable = (u8 *)io_registers + 0x400;
@@ -3355,8 +3356,12 @@ static s32 load_game_config(char *gamepak_title, char *gamepak_code, char *gamep
 
   iwram_stack_optimize = 1;
 
-  bios.rom[0x39] = 0x00;
-  bios.rom[0x2C] = 0x00;
+  // These hacks are for the original BIOS, and would break the free one
+  if (bios_is_free == 0)
+  {
+    bios.rom[0x39] = 0x00;
+    bios.rom[0x2C] = 0x00;
+  }
 
   //translation_gate_targets = 0;
 /*fix no game_code*/
@@ -3484,13 +3489,15 @@ static s32 load_game_config(char *gamepak_title, char *gamepak_code, char *gamep
                 backup_type = BACKUP_EEPROM;
             }
             if (!strcasecmp(current_variable, "bios_rom_hack_39") &&
-                !strcasecmp(current_value, "yes"))
+                !strcasecmp(current_value, "yes") &&
+                bios_is_free == 0)
             {
               bios.rom[0x39] = 0xC0;
             }
 
             if (!strcasecmp(current_variable, "bios_rom_hack_2C") &&
-                !strcasecmp(current_value, "yes"))
+                !strcasecmp(current_value, "yes") &&
+                bios_is_free == 0)
             {
                bios.rom[0x2C] = 0x02;
             }
@@ -3678,6 +3685,15 @@ s32 load_gamepak(char *name)
 }
 
 
+// Replacement BIOS built into the executable, see res/free_bios
+extern const u8 free_bios[0x4000];
+
+void load_free_bios(void)
+{
+  memcpy(bios.rom, free_bios, 0x4000);
+  bios_is_free = 1;
+}
+
 s32 load_bios(char *name)
 {
   SceUID bios_file;
@@ -3688,6 +3704,9 @@ s32 load_bios(char *name)
   {
     FILE_READ(bios_file, bios.rom, 0x4000);
     FILE_CLOSE(bios_file);
+
+    // It may be the free BIOS as a file
+    bios_is_free = (memcmp(bios.rom, free_bios, 0x4000) == 0);
 
     return 0;
   }

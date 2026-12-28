@@ -217,6 +217,7 @@ CPU_ALERT_TYPE dma_transfer(DmaTransferType *dma);
 u8 *load_gamepak_page(u32 physical_index);
 
 s32 load_bios(char *name);
+void load_free_bios(void);
 s32 load_gamepak(char *name);
 s32 load_backup(char *name);
 

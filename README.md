@@ -18,6 +18,11 @@ The release contains two files: `EBOOT.PBP` and `ToadGBA.prx`.
 3. Eject the memory card and insert it into your PSP (or reconnect USB).
 4. Launch **ToadGBA** from the XMB game menu under *Game → Memory Stick*.
 
+No GBA BIOS file is needed: ToadGBA includes a free replacement by
+[DenSinH and fleroviux](https://github.com/Cult-of-GBA/BIOS) (MIT license). If a game
+has problems with it, put your own `gba_bios.bin` next to `EBOOT.PBP` and it will be
+used instead. Save states may not load after switching to a different BIOS.
+
 > **Updating from a previous version?** Just overwrite `EBOOT.PBP` and `ToadGBA.prx`
 > in the same folder. Your saves, settings and overlays are kept separately and
 > won't be affected.
