@@ -22,9 +22,9 @@ jobs:
       run:
         shell: bash   # activa pipefail: si falla make, falla el paso
     steps:
+      # Sin persist-credentials: false. El repo tiene submódulos huérfanos en build/
+      # y esa limpieza falla. El token del job es solo de lectura.
       - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
 
       - name: Preparar el SDK de PSP
         run: |
