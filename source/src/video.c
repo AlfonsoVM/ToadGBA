@@ -85,6 +85,14 @@ static u16 *scale2x_buffer = (u16 *)(0x4000000 + (PSP_FRAME_SIZE * 2) + (256 * 2
 // VRAM-relative offset of scale2x_buffer for sceGuDrawBuffer (GE uses offsets from VRAM base).
 #define SCALE2X_VRAM_OFFSET  (PSP_FRAME_SIZE * 2 + TEXTURE_SIZE)
 
+// Frame blending buffers in VRAM, right after scale2x_buffer. Same layout as
+// screen_texture, but only the 160 lines in use.
+#define BLEND_SIZE              (GBA_LINE_SIZE * GBA_SCREEN_HEIGHT * 2)
+#define BLEND_MIX_VRAM_OFFSET   (SCALE2X_VRAM_OFFSET + SCALE2X_LINE_SIZE * SCALE2X_H * 2)
+#define BLEND_LAST_VRAM_OFFSET  (BLEND_MIX_VRAM_OFFSET + BLEND_SIZE)
+static u16 *blend_mix_texture  = (u16 *)(0x4000000 + BLEND_MIX_VRAM_OFFSET);
+static u16 *blend_last_texture = (u16 *)(0x4000000 + BLEND_LAST_VRAM_OFFSET);
+
 // Grid filter — simulates GBA LCD pixel grid
 // 0=off, 1=subtle (horizontal lines only), 2=full grid (GBA-accurate)
 #define GRID_MIN     0
@@ -4095,8 +4103,91 @@ static void apply_grid_overlay_gu(void)
   sceGuSync(0, GU_SYNC_FINISH);
 }
 
+// Draw a 240x160 texture over the current draw buffer, pixel by pixel.
+
+static void draw_gba_texture(u16 *texture)
+{
+  Vertex *v;
+  u32 i;
+
+  sceGuTexImage(0, 256, 256, GBA_LINE_SIZE, texture);
+  sceGuTexFlush();
+
+  v = (Vertex *)sceGuGetMemory(VERTEX_COUNT * sizeof(Vertex));
+  if (v == NULL)
+    return;
+
+  memset(v, 0, VERTEX_COUNT * sizeof(Vertex));
+
+  for (i = 0; i < VERTEX_COUNT / 2; i++)
+  {
+    u32 end = LIMIT_MAX((i + 1) * SLICE, GBA_SCREEN_WIDTH);
+
+    v[i * 2].u = v[i * 2].x = i * SLICE;
+    v[i * 2 + 1].u = v[i * 2 + 1].x = end;
+    v[i * 2 + 1].v = v[i * 2 + 1].y = GBA_SCREEN_HEIGHT;
+  }
+
+  sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, VERTEX_COUNT, 0, v);
+}
+
+// Frame blending: average this frame with the last one drawn, like the slow LCD of
+// the GBA did. Some games alternate two images every frame counting on that.
+// Everything is done by the GE. Returns the texture to show.
+
+static u16 *blend_frames(void)
+{
+  static u8 last_is_valid = 0;
+
+  if (option_frame_blend == 0)
+  {
+    last_is_valid = 0;
+    return screen_texture;
+  }
+
+  sceGuStart(GU_DIRECT, display_list);
+  sceGuScissor(0, 0, GBA_SCREEN_WIDTH, GBA_SCREEN_HEIGHT);
+  sceGuTexFilter(GU_NEAREST, GU_NEAREST);
+  sceGuDisable(GU_BLEND);
+
+  sceGuDrawBuffer(GU_PSM_5551, (void *)BLEND_MIX_VRAM_OFFSET, GBA_LINE_SIZE);
+  draw_gba_texture(screen_texture);
+
+  if (last_is_valid != 0)
+  {
+    sceGuEnable(GU_BLEND);
+    sceGuBlendFunc(GU_ADD, GU_FIX, GU_FIX, 0x00808080u, 0x00808080u);
+    draw_gba_texture(blend_last_texture);
+    sceGuDisable(GU_BLEND);
+    sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
+  }
+
+  // Keep this frame for the next one
+  sceGuDrawBuffer(GU_PSM_5551, (void *)BLEND_LAST_VRAM_OFFSET, GBA_LINE_SIZE);
+  draw_gba_texture(screen_texture);
+
+  sceGuDrawBuffer(GU_PSM_5551, draw_frame, PSP_LINE_SIZE);
+  sceGuScissor(0, 0, PSP_SCREEN_WIDTH, PSP_SCREEN_HEIGHT);
+  if (option_screen_filter != FILTER_NEAREST)
+    sceGuTexFilter(GU_LINEAR, GU_LINEAR);
+
+  sceGuFinish();
+  sceGuSync(0, GU_SYNC_FINISH);
+
+  last_is_valid = 1;
+  return blend_mix_texture;
+}
+
 static void bitbilt_gu(void)
 {
+  u16 *source_texture;
+
+  // Drain the CPU write buffer: the last scanlines must be visible to the GE.
+  sceKernelDcacheWritebackRange(screen_texture,
+    GBA_SCREEN_HEIGHT * GBA_LINE_SIZE * sizeof(u16));
+
+  source_texture = blend_frames();
+
   if (option_screen_filter == FILTER_SHARP_BILINEAR)
   {
     u32 i;
@@ -4110,15 +4201,12 @@ static void bitbilt_gu(void)
     // handled by the normal GU_DIRECT dispatch path.  Using a pre-built GU_CALL list
     // for a render-to-texture pass is non-standard on PSP and caused double-image
     // artifacts; every PSP render-to-texture example uses a dedicated GU_DIRECT submission.
-    sceKernelDcacheWritebackRange(screen_texture,
-      GBA_SCREEN_HEIGHT * GBA_LINE_SIZE * sizeof(u16));
-
     // Pass 1: GE nearest-neighbor upscale screen_texture → scale2x_buffer.
     sceGuStart(GU_DIRECT, display_list);
     sceGuDrawBuffer(GU_PSM_5551, (void *)SCALE2X_VRAM_OFFSET, SCALE2X_LINE_SIZE);
     sceGuScissor(0, 0, SCALE2X_W, SCALE2X_H);
     sceGuTexMode(GU_PSM_5551, 0, 0, GU_FALSE);
-    sceGuTexImage(0, 256, 256, GBA_LINE_SIZE, screen_texture);
+    sceGuTexImage(0, 256, 256, GBA_LINE_SIZE, source_texture);
     sceGuTexFilter(GU_NEAREST, GU_NEAREST);
     sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGBA);
     sceGuDisable(GU_BLEND);
@@ -4163,18 +4251,16 @@ static void bitbilt_gu(void)
   else
   {
     // Native path: GPU scales 240×160 screen_texture directly to display.
-    // Same write-buffer drain as above: the SYNC inside this call ensures
-    // the GBA renderer's last scanline writes are visible to the GE.
-    sceKernelDcacheWritebackRange(screen_texture,
-      GBA_SCREEN_HEIGHT * GBA_LINE_SIZE * sizeof(u16));
-
     sceGuStart(GU_DIRECT, display_list);
-    if (gpu_tex_is_2x) {
-      sceGuTexImage(0, 256, 256, GBA_LINE_SIZE, screen_texture);
+    if (gpu_tex_is_2x || source_texture != screen_texture) {
+      sceGuTexImage(0, 256, 256, GBA_LINE_SIZE, source_texture);
       gpu_tex_is_2x = 0;
     }
     sceGuTexFlush();
     sceGuCallList(display_list_0);
+    // The volume icon is drawn from screen_texture, leave it selected
+    if (source_texture != screen_texture)
+      sceGuTexImage(0, 256, 256, GBA_LINE_SIZE, screen_texture);
     sceGuFinish();
     sceGuSync(0, GU_SYNC_FINISH);
   }
