@@ -40,3 +40,7 @@ buildlog.txt
 .Trashes
 ehthumbs.db
 Thumbs.db
+# Referencias de las pruebas automáticas
+!pruebas/referencias/*.png
+
+resultado-pruebas/
