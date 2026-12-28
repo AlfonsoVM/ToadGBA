@@ -115,7 +115,7 @@ jobs:
             git init -q "$d"; git -C "$d" fetch -q --depth 1 "https://github.com/$1.git" "$2"; git -C "$d" checkout -q FETCH_HEAD
           done
           sudo apt-get update -q
-          sudo apt-get install -yq libopengl0 libglx0 libgl1 libpng16-16t64 > /dev/null
+          sudo apt-get install -yq libopengl0 libglx0 libgl1 libpng16-16t64 binutils-arm-none-eabi > /dev/null
           python3 -m pip install --quiet --break-system-packages pillow
 
       - name: Probar
