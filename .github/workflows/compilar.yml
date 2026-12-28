@@ -37,6 +37,7 @@ jobs:
       - name: Compilar
         run: |
           docker run --rm -v "$PWD:/project" toadgba-sdk bash ./build.sh 2>&1 | tee compilacion.log
+          sha256sum build/EBOOT.PBP build/ToadGBA.prx | tee -a compilacion.log
 
       - name: Resumen
         if: always()
