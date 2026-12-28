@@ -2880,25 +2880,10 @@ static void render_scanline_tile(u16 *scanline, u16 dispcnt)
 
 static void render_scanline_bitmap(u16 *scanline, u16 dispcnt)
 {
-//  u16 bldcnt = pIO_REG(REG_BLDCNT);
   render_scanline_layer_functions_bitmap();
-  u8 current_layer;
-  u32 layer_order_pos;
 
-  fill_line_bg(normal, scanline, 0, 240);
-
-  for (layer_order_pos = 0; layer_order_pos < layer_count; layer_order_pos++)
-  {
-    current_layer = layer_order[layer_order_pos];
-    if ((current_layer & 0x04) != 0)
-    {
-      render_obj_layer(normal, scanline, 0, 240);
-    }
-    else
-    {
-      layer_renderers->normal_render(0, 240, scanline);
-    }
-  }
+  // Without windows every layer and the color effects are enabled.
+  render_scanline_conditional_bitmap(0, 240, scanline, 0x3F, dispcnt, pIO_REG(REG_BLDCNT), layer_renderers);
 }
 
 // Render layers from start to end based on if they're allowed in the
@@ -3003,15 +2988,68 @@ static void render_scanline_conditional_tile(u32 start, u32 end, u16 *scanline, 
 }
 
 
+// Fade a segment of a bitmap scanline, which already holds final colors.
+
+static void fade_scanline_bitmap(u16 *scanline, u32 start, u32 end, u16 bldcnt)
+{
+  s32 blend = pIO_REG(REG_BLDY) & 0x1F;
+  u32 upper = 0;
+  u32 pixel_top;
+  u32 i;
+
+  blend = LIMIT_MAX(blend, 16);
+
+  if ((bldcnt & 0x0040) == 0)
+    upper = ((0x03E07C1F * blend) >> 4) & 0x03E07C1F;
+
+  blend = 16 - blend;
+
+  for (i = start; i < end; i++)
+  {
+    pixel_top = scanline[i];
+    expand_pixel_no_dest(brighten, pixel_top);
+    scanline[i] = pixel_top;
+  }
+}
+
 // Render the BG and OBJ in a bitmap scanline from start to end ONLY if
-// enable_flag allows that layer/OBJ. Also conditionally render color effects.
+// enable_flag allows that layer/OBJ. Also render the fade effects.
+//
+// The bitmap renderers write final colors, so there is no record of which layer
+// a pixel came from. The fade is applied once, right after drawing the topmost
+// layer it targets: layers above it stay untouched, layers below it are faded too.
+// Alpha blending is not supported in these modes.
 
 static void render_scanline_conditional_bitmap(u32 start, u32 end, u16 *scanline, u8 enable_flags, u16 dispcnt, u16 bldcnt, BitmapLayerRenderStruct *layer_renderers)
 {
   u8 current_layer;
   u32 layer_order_pos;
+  s32 fade_pos = -1;
+  u32 fade = ((enable_flags & 0x20) != 0) && ((bldcnt & 0x0080) != 0) && render_condition_fade;
+
+  if (fade != 0)
+  {
+    if (((bldcnt & 0x04) != 0) && ((enable_flags & 0x04) != 0))
+    {
+      for (layer_order_pos = 0; layer_order_pos < layer_count; layer_order_pos++)
+      {
+        u32 layer_bit = ((layer_order[layer_order_pos] & 0x04) != 0) ? 0x10 : 0x04;
+
+        if ((bldcnt & enable_flags & layer_bit) != 0)
+          fade_pos = layer_order_pos;
+      }
+    }
+    else
+    {
+      // Only the backdrop can be faded without affecting the BG
+      fade = bldcnt & 0x20;
+    }
+  }
 
   fill_line_bg(normal, scanline, start, end);
+
+  if ((fade != 0) && (fade_pos < 0))
+    fade_scanline_bitmap(scanline, start, end, bldcnt);
 
   for (layer_order_pos = 0; layer_order_pos < layer_count; layer_order_pos++)
   {
@@ -3030,6 +3068,9 @@ static void render_scanline_conditional_bitmap(u32 start, u32 end, u16 *scanline
         layer_renderers->normal_render(start, end, scanline);
       }
     }
+
+    if ((fade != 0) && (fade_pos == (s32)layer_order_pos))
+      fade_scanline_bitmap(scanline, start, end, bldcnt);
   }
 }
 
