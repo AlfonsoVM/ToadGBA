@@ -7,29 +7,28 @@ permissions:
 jobs:
   comparar:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v7
       - run: |
-          docker build -q -t sdk .
-          docker run --rm -v "$PWD:/project" sdk bash ./build.sh > c.log 2>&1
-          mkdir n1 n2 rel; cp build/EBOOT.PBP build/ToadGBA.prx n1/; sudo cp source/ToadGBA.elf n1/
-          docker run --rm -v "$PWD:/project" sdk bash ./build.sh > c2.log 2>&1
-          cp build/EBOOT.PBP build/ToadGBA.prx n2/; sudo cp source/ToadGBA.elf n2/
-          for f in EBOOT.PBP ToadGBA.prx; do curl -sSLf -o rel/$f https://github.com/AlfonsoVM/ToadGBA/releases/download/v1.0.43/$f; done
-          echo RESULTADO; sha256sum n1/* n2/* rel/*
+          curl -sSf "https://hub.docker.com/v2/repositories/pspdev/pspdev/tags?page_size=100&ordering=last_updated" > t.json || true
           python3 - <<'P'
-          def d(a,b):
-              x=open(a,'rb').read();y=open(b,'rb').read()
-              i=[k for k,(p,q) in enumerate(zip(x,y)) if p!=q]
-              r=[]
-              for k in i:
-                  if r and k-r[-1][1]<=16: r[-1][1]=k
-                  else: r.append([k,k])
-              print('CMP',a,b,'tam',len(x),len(y),'distintos',len(i),'zonas',len(r),[(hex(s),hex(e)) for s,e in r[:12]])
-          d('n1/ToadGBA.prx','n2/ToadGBA.prx');d('n1/ToadGBA.elf','n2/ToadGBA.elf')
-          d('n1/ToadGBA.prx','rel/ToadGBA.prx');d('n1/EBOOT.PBP','rel/EBOOT.PBP')
+          import json
+          r=json.load(open('t.json'))['results']
+          for x in r: print('TAG',x['name'],x['last_updated'],x.get('digest'))
+          v=[];s=set()
+          for x in r:
+              if x.get('digest') not in s: s.add(x.get('digest')); v.append(x['name'])
+          open('tags','w').write('\n'.join(v[:14])+'\n')
           P
+          while read -r T; do
+            [ -n "$T" ] || continue
+            timeout 300 docker pull -q "pspdev/pspdev:$T" >/dev/null 2>&1 || { echo "NOPULL $T"; continue; }
+            docker run --rm -v "$PWD:/project" -w /project "pspdev/pspdev:$T" bash -c 'psp-gcc --version | head -1; cd source; make clean; make; psp-prxgen ToadGBA.elf ../n.prx; make clean' > c.log 2>&1 </dev/null
+            echo "GCC $T $(head -1 c.log)"
+            if [ -f n.prx ]; then python3 .github/sec.py n.prx "$T"; sudo rm n.prx; else echo "FALLO $T"; tail -4 c.log; fi
+            docker rmi -f "pspdev/pspdev:$T" >/dev/null 2>&1 || true
+          done < tags
