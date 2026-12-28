@@ -1377,9 +1377,11 @@ static void save_dir_ini_entry(const char *ini_key, const char *new_dir)
 
   // Update matching key or append
   u8 found = 0;
-  char var[128], val[128];
+  char line[256], var[256], val[256];
   for (int k = 0; k < nlines; k++) {
-    if (parse_config_line(lines[k], var, val) != -1 &&
+    // parse_config_line() cuts the line it is given, so work on a copy
+    strcpy(line, lines[k]);
+    if (parse_config_line(line, var, val) != -1 &&
         strcasecmp(var, ini_key) == 0) {
       snprintf(lines[k], 256, "%s = %s\n", ini_key, new_dir);
       found = 1;
@@ -3401,6 +3403,46 @@ s32 load_config_file(void)
 }
 
 
+// Returns 1 if the directory exists and holds at least one entry.
+static u8 dir_has_entries(const char *path)
+{
+  SceIoDirent entry;
+  u8 found = 0;
+  SceUID dir = sceIoDopen(path);
+
+  if (dir < 0)
+    return 0;
+
+  memset(&entry, 0, sizeof(entry));
+  while (found == 0 && sceIoDread(dir, &entry) > 0)
+  {
+    if (strcmp(entry.d_name, ".") != 0 && strcmp(entry.d_name, "..") != 0)
+      found = 1;
+    memset(&entry, 0, sizeof(entry));
+  }
+
+  sceIoDclose(dir);
+  return found;
+}
+
+// Up to v1.0.43, a dir.ini line ending in LF lost the last character of its value
+// ("save" was used as "sav"). If that directory holds files, keep using it, so that
+// existing saves and states stay visible. path must end in '/'.
+static void use_truncated_directory(char *path)
+{
+  char old_path[256];
+  u32 len = strlen(path);
+
+  if (len < 3 || len >= sizeof(old_path) || path[len - 3] == '/')
+    return;
+
+  strcpy(old_path, path);
+  strcpy(&old_path[len - 2], "/");
+
+  if (dir_has_entries(old_path) != 0)
+    strcpy(path, old_path);
+}
+
 s32 load_dir_cfg(char *file_name)
 {
   char current_line[256];
@@ -3493,9 +3535,17 @@ s32 load_dir_cfg(char *file_name)
   {
     while (fgets(current_line, 256, dir_config))
     {
-      if (parse_config_line(current_line, current_variable, current_value) != -1)
+      u8 lf_only = (strchr(current_line, '\n') != NULL) && (strchr(current_line, '\r') == NULL);
+
+      if (parse_config_line(current_line, current_variable, current_value) != -1 &&
+          current_value[0] != 0)
       {
+        u8 has_slash = (current_value[strlen(current_value) - 1] == '/');
+
         add_launch_directory();
+
+        if (lf_only != 0 && has_slash == 0)
+          use_truncated_directory(current_value);
 
         set_directory(dir_roms,  item_roms);
         set_directory(dir_save,  item_save);
