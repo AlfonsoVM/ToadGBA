@@ -3173,7 +3173,8 @@ u8 *block_lookup_address_dual(u32 pc)
 static u32 InsertUniqueSorted(u32 *Array, u32 Value, s32 Size)
 {
   // Gather the insertion index with a binary search.
-  s32 Min = 0, Max = Size - 1;
+  // The index may be Size, when Value is greater than every element.
+  s32 Min = 0, Max = Size;
   while (Min < Max) {
     s32 Mid = Min + (Max - Min) / 2;
     if (Array[Mid] < Value)
@@ -3194,7 +3195,7 @@ static u32 InsertUniqueSorted(u32 *Array, u32 Value, s32 Size)
   }
   // ... or we need to move things.
   else {
-    memmove(&Array[Min + 1], &Array[Min], Size - Min);
+    memmove(&Array[Min + 1], &Array[Min], (Size - Min) * sizeof(u32));
     Array[Min] = Value;
     return Size + 1;
   }
