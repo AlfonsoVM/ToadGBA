@@ -1275,16 +1275,64 @@ render_scanline_text_builder(transparent, alpha);
   tile_base += (pixel_y % 8) * 8;                                             \
   map_base += (pixel_y / 8) << map_pitch;                                     \
 
-#define affine_render_scale_pixel(combine_op, alpha_op)                       \
-  map_offset = (pixel_x / 8);                                                 \
-  if (map_offset != last_map_offset)                                          \
+// A row of eight transparent pixels has nothing to draw, except in base layers.
+
+#define affine_render_tile_visible_base()                                     \
+  1                                                                           \
+
+#define affine_render_tile_visible_transparent()                              \
+  ((((u32 *)tile_ptr)[0] | ((u32 *)tile_ptr)[1]) != 0)                        \
+
+// Number of pixels drawn until the source leaves the current tile.
+
+static inline u32 affine_tile_run(s32 source_x, s32 dx)
+{
+  s32 offset = source_x & 0x7FF;
+
+  if (dx > 0)
+    return (u32)(0x7FF - offset + dx) / (u32)dx;
+
+  if (dx < 0)
+    return (u32)offset / (u32)(-dx) + 1;
+
+  return GBA_SCREEN_WIDTH;
+}
+
+// Without rotation the whole scanline stays in one row of tiles, so look up each
+// tile once and draw every pixel that comes from it. When moving forward, all the
+// tiles but the first one take tile_run_min pixels or one more.
+
+#define affine_render_scale_tile_setup()                                      \
+  tile_run = affine_tile_run(source_x, dx);                                   \
+  if ((dx > 0) && (dx <= 0x800))                                              \
   {                                                                           \
-    tile_ptr = tile_base + (map_base[map_offset] * 64);                       \
-    last_map_offset = map_offset;                                             \
+    tile_run_min = 0x800 / (u32)dx;                                           \
+    tile_run_step = tile_run_min * dx;                                        \
   }                                                                           \
-  current_pixel = tile_ptr[(pixel_x % 8)];                                    \
-  tile_8bpp_draw_##combine_op(0, none, 0, alpha_op);                          \
-  affine_render_next(combine_op);                                             \
+
+#define affine_render_scale_tile(combine_op, alpha_op)                        \
+  tile_ptr = tile_base + (map_base[map_offset] * 64);                         \
+  if (tile_run > (end - i))                                                   \
+    tile_run = end - i;                                                       \
+  i += tile_run;                                                              \
+  if (affine_render_tile_visible_##combine_op())                              \
+  {                                                                           \
+    do                                                                        \
+    {                                                                         \
+      current_pixel = tile_ptr[(source_x >> 8) & 0x07];                       \
+      tile_8bpp_draw_##combine_op(0, none, 0, alpha_op);                      \
+      affine_render_next(combine_op);                                         \
+    } while (--tile_run != 0);                                                \
+  }                                                                           \
+  else                                                                        \
+  {                                                                           \
+    source_x += tile_run * dx;                                                \
+    advance_dest_ptr_##combine_op(tile_run);                                  \
+  }                                                                           \
+  if (tile_run_min != 0)                                                      \
+    tile_run = tile_run_min + (((source_x & 0x7FF) + tile_run_step) < 0x800); \
+  else                                                                        \
+    tile_run = affine_tile_run(source_x, dx);                                 \
 
 #define affine_render_scale(combine_op, alpha_op)                             \
 {                                                                             \
@@ -1305,14 +1353,15 @@ render_scanline_text_builder(transparent, alpha);
       affine_render_next(combine_op);                                         \
     }                                                                         \
                                                                               \
-    for (; i < end; i++)                                                      \
+    affine_render_scale_tile_setup();                                         \
+    while (i < end)                                                           \
     {                                                                         \
-      pixel_x = source_x >> 8;                                                \
+      map_offset = (u32)(source_x >> 11);                                     \
                                                                               \
-      if ((u32)pixel_x >= (u32)width_height)                                  \
+      if (map_offset >= (width_height >> 3))                                  \
         break;                                                                \
                                                                               \
-      affine_render_scale_pixel(combine_op, alpha_op);                        \
+      affine_render_scale_tile(combine_op, alpha_op);                         \
     }                                                                         \
   }                                                                           \
   affine_render_bg_remainder_##combine_op(alpha_op);                          \
@@ -1325,10 +1374,12 @@ render_scanline_text_builder(transparent, alpha);
   if ((u32)pixel_y < (u32)width_height)                                       \
   {                                                                           \
     affine_render_scale_offset();                                             \
-    for (i = 0; i < end; i++)                                                 \
+    i = 0;                                                                    \
+    affine_render_scale_tile_setup();                                         \
+    while (i < end)                                                           \
     {                                                                         \
-      pixel_x = (source_x >> 8) & wrap_mask;                                  \
-      affine_render_scale_pixel(combine_op, alpha_op);                        \
+      map_offset = (u32)(source_x >> 11) & (wrap_mask >> 3);                  \
+      affine_render_scale_tile(combine_op, alpha_op);                         \
     }                                                                         \
   }                                                                           \
 }                                                                             \
@@ -1410,6 +1461,8 @@ static void render_scanline_affine_##combine_op##_##alpha_op(u32 layer, u32 star
   u8 *tile_base = vram + (((bg_control >> 2) & 0x03) * (1024 * 16));          \
   u8 *tile_ptr = NULL;                                                        \
   u32 map_offset, last_map_offset = (u32)-1;                                  \
+  u32 tile_run, tile_run_min = 0;                                             \
+  s32 tile_run_step = 0;                                                      \
   u32 i;                                                                      \
   render_scanline_dest_##alpha_op *dest_ptr = ((render_scanline_dest_##alpha_op *)scanline) + start; \
                                                                               \
