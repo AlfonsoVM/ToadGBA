@@ -73,6 +73,7 @@ u32 frame_blend_is_active(void);
 void update_scanline(void);
 extern void (*update_screen)(void);
 
+void finish_screen(void);
 void flip_screen(u32 vsync);
 
 // Overlay rendering functions

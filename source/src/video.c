@@ -71,6 +71,9 @@ s32 ALIGN_DATA affine_reference_y[2];
 
 
 static u32 ALIGN_PSPDATA display_list[512];
+static u32 ALIGN_PSPDATA display_list_blend[512];
+static u32 ALIGN_PSPDATA display_list_pass1[256];
+static u32 ALIGN_PSPDATA display_list_grid[256];
 static u32 ALIGN_PSPDATA display_list_0[256];
 static u32 ALIGN_PSPDATA display_list_s2x[256];      // Sharp Bilinear: scale2x_buffer → framebuffer
 
@@ -4173,8 +4176,29 @@ void video_term(void)
   sceGuTerm();
 }
 
+// The GE draws the frame on its own while the CPU goes on with the vertical blank of
+// the GBA, that does not change screen_texture. Every list of a frame has its own
+// memory, as they can be waiting. Call finish_screen before anything that needs the
+// frame, uses the GE or writes to screen_texture again.
+
+static u8 screen_is_drawing = 0;
+
+void finish_screen(void)
+{
+  if (screen_is_drawing == 0)
+    return;
+
+  screen_is_drawing = 0;
+  sceGuSync(0, GU_SYNC_FINISH);
+
+  // Overlay borders (PNG overlay) — drawn last so they cover the grid at the edges.
+  render_overlay();
+}
+
 void flip_screen(u32 vsync)
 {
+  finish_screen();
+
   if (vsync != 0) sceDisplayWaitVblankStart();
 
   disp_frame = draw_frame;
@@ -4427,8 +4451,8 @@ static void apply_grid_overlay_gu(void)
   const u32 darken = (option_grid == 1) ? 0x00EFEFEFu : 0x00DFDFDFu;
 
   // GPU pass: multiply-blend lines over the current framebuffer.
-  // display_list is safe to reuse here — we've already sceGuSync'd the main render.
-  sceGuStart(GU_DIRECT, display_list);
+  // It starts when the GE finishes the main render.
+  sceGuStart(GU_DIRECT, display_list_grid);
   sceGuDisable(GU_TEXTURE_2D);
   sceGuEnable(GU_BLEND);
   // result = 0×src + darken×dst  →  darken the framebuffer under each strip
@@ -4450,7 +4474,6 @@ static void apply_grid_overlay_gu(void)
   sceGuDisable(GU_BLEND);
   sceGuEnable(GU_TEXTURE_2D);
   sceGuFinish();
-  sceGuSync(0, GU_SYNC_FINISH);
 }
 
 // Draw a 240x160 texture over the current draw buffer, pixel by pixel.
@@ -4612,7 +4635,7 @@ static u16 *blend_frames(void)
     return screen_texture;
   }
 
-  sceGuStart(GU_DIRECT, display_list);
+  sceGuStart(GU_DIRECT, display_list_blend);
   sceGuScissor(0, 0, GBA_SCREEN_WIDTH, GBA_SCREEN_HEIGHT);
   sceGuTexFilter(GU_NEAREST, GU_NEAREST);
   sceGuDisable(GU_BLEND);
@@ -4640,7 +4663,6 @@ static u16 *blend_frames(void)
     sceGuTexFilter(GU_LINEAR, GU_LINEAR);
 
   sceGuFinish();
-  sceGuSync(0, GU_SYNC_FINISH);
 
   last_is_valid[kind] = 1;
   last_frame[kind] = emulated_frame;
@@ -4650,6 +4672,8 @@ static u16 *blend_frames(void)
 static void bitbilt_gu(void)
 {
   u16 *source_texture;
+
+  finish_screen();
 
   // Drain the CPU write buffer: the last scanlines must be visible to the GE.
   sceKernelDcacheWritebackRange(screen_texture,
@@ -4671,7 +4695,7 @@ static void bitbilt_gu(void)
     // for a render-to-texture pass is non-standard on PSP and caused double-image
     // artifacts; every PSP render-to-texture example uses a dedicated GU_DIRECT submission.
     // Pass 1: GE nearest-neighbor upscale screen_texture → scale2x_buffer.
-    sceGuStart(GU_DIRECT, display_list);
+    sceGuStart(GU_DIRECT, display_list_pass1);
     sceGuDrawBuffer(GU_PSM_5551, (void *)SCALE2X_VRAM_OFFSET, SCALE2X_LINE_SIZE);
     sceGuScissor(0, 0, SCALE2X_W, SCALE2X_H);
     sceGuTexMode(GU_PSM_5551, 0, 0, GU_FALSE);
@@ -4703,7 +4727,6 @@ static void bitbilt_gu(void)
                      VERTEX_COUNT, 0, v);
     }
     sceGuFinish();
-    sceGuSync(0, GU_SYNC_FINISH);
 
     // Pass 2: bilinear render scale2x_buffer → framebuffer.
     sceGuStart(GU_DIRECT, display_list);
@@ -4715,7 +4738,6 @@ static void bitbilt_gu(void)
     sceGuTexFlush();
     sceGuCallList(display_list_s2x);
     sceGuFinish();
-    sceGuSync(0, GU_SYNC_FINISH);
   }
   else
   {
@@ -4731,15 +4753,12 @@ static void bitbilt_gu(void)
     if (source_texture != screen_texture)
       sceGuTexImage(0, 256, 256, GBA_LINE_SIZE, screen_texture);
     sceGuFinish();
-    sceGuSync(0, GU_SYNC_FINISH);
   }
 
   // Grid overlay: draw darkened strips in PSP screen space via GPU multiply blend.
-  // Must run after sceGuSync so the framebuffer has the full game image.
   apply_grid_overlay_gu();
 
-  // Overlay borders (PNG overlay) — drawn last so they cover the grid at the edges.
-  render_overlay();
+  screen_is_drawing = 1;
 }
 
 // 4:3 display list - fits GBA image into PSP screen with correct 4:3 proportions
@@ -5018,6 +5037,8 @@ void set_gba_resolution(void)
 
 void clear_screen(u32 color)
 {
+  finish_screen();
+
   // Used by GUI Menus
   
   // When screen is cleared, overlay needs to be re-applied
@@ -5297,6 +5318,8 @@ void draw_vline(u16 x, u16 sy, u16 ey, u16 color)
 
 void print_string(const char *str, s16 x, u16 y, u16 fg_color, s16 bg_color)
 {
+  finish_screen();
+
   if (x < 0) x = (PSP_SCREEN_WIDTH - (strlen(str) * FONTWIDTH)) >> 1;
 
   mh_print(str, x, y, fg_color, bg_color, (u16 *)((u32)draw_frame | 0x44000000), PSP_LINE_SIZE);
@@ -5311,6 +5334,8 @@ void print_string_ext(const char *str, s16 x, u16 y, u16 fg_color, s16 bg_color,
 
 void print_string_gbk(const char *str, s16 x, u16 y, u16 fg_color, s16 bg_color)
 {
+  finish_screen();
+
   if (x < 0) x = (PSP_SCREEN_WIDTH - (strlen(str) * FONTWIDTH)) >> 1;
 
   ch_print(str, x, y, fg_color, bg_color, (u16 *)((u32)draw_frame | 0x44000000), PSP_LINE_SIZE);
