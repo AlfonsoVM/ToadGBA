@@ -439,6 +439,8 @@ u32 update_gba(void)
 
           u32 draw_this_frame = skip_next_frame ^ 0x01;
 
+          finish_screen();
+
           synchronize();
           synchronize_sound();
 
@@ -1115,6 +1117,8 @@ void reset_gba(void)
 
 static void psp_sleep_loop(void)
 {
+  finish_screen();
+
   if (FILE_CHECK_VALID(gamepak_file_large))
   {
     s32 i;
