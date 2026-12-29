@@ -103,7 +103,8 @@ void set_compatibility_mode(u32 mode) {
 
 // GBA memory areas.
 
-u16 palette_ram   [  0x200]; // Palette RAM             (05000000h)      1 KiB
+// The renderers replace bits of the address of a color, so the palette has to be aligned
+u16 __attribute__((aligned(64))) palette_ram[0x200]; // Palette RAM             (05000000h)      1 KiB
 u16 oam_ram       [  0x200]; // Object Attribute Memory (07000000h)      1 KiB
 u16 io_registers  [  0x400]; // I/O Registers           (04000000h)      1 KiB + 1KiB (io_readable)
 u8  ewram         [0x40000]; // External Working RAM    (02000000h)    256 KiB
