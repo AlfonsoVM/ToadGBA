@@ -327,6 +327,8 @@ u32 eeprom_address_length;
 u32 eeprom_address = 0;
 u32 eeprom_counter = 0;
 u8 ALIGN_DATA eeprom_buffer[8];
+static u32 eeprom_in_use = 0;
+static u32 backup_is_nes_classic = 0;
 
 
 // SIO
@@ -1988,6 +1990,8 @@ CPU_ALERT_TYPE write_io_register32(u32 address, u32 value)
 
 CPU_ALERT_TYPE write_eeprom(u32 address, u32 value)
 {
+  eeprom_in_use = 1;
+
   // ROM is restricted to 8000000h-9FFFeFFh
   // (max.1FFFF00h bytes = 32MB minus 256 bytes)
   if (gamepak_size > 0x1FFFF00)
@@ -2120,10 +2124,26 @@ u32 read_eeprom(void)
 }
 
 
+// Some ROMs that were made for EEPROM are patched to save in SRAM, as flash cartridges
+// needed. They still have the EEPROM identifier, but they never use it, and access the
+// SRAM within the size of an EEPROM. The Classic NES Series (codes that start with F)
+// does the same to detect copies, and must not find any SRAM.
+
+static void check_sram_patch(u32 address)
+{
+  if ((backup_type == BACKUP_EEPROM) && (eeprom_in_use == 0) && (address < 0x2000) &&
+      (enable_tilt_sensor == 0) && (backup_is_nes_classic == 0))
+  {
+    backup_type = BACKUP_SRAM;
+  }
+}
+
 u32 read_backup(u32 address)
 {
   address &= 0xFFFF;
   u32 value = 0;
+
+  check_sram_patch(address);
 
   if (backup_type == BACKUP_NONE)
     backup_type = BACKUP_SRAM;
@@ -2192,6 +2212,8 @@ CPU_ALERT_TYPE write_backup(u32 address, u32 value)
 {
   address &= 0xFFFF;
   value &= 0xFF;
+
+  check_sram_patch(address);
 
   // Tilt Sensor
   if (backup_type == BACKUP_EEPROM)
@@ -3057,6 +3079,8 @@ static void load_backup_id(void)
   init_memory_gamepak();
 
   backup_type = BACKUP_NONE;
+  eeprom_in_use = 0;
+  backup_is_nes_classic = (gamepak_rom[0xAC] == 'F');
 
   sram_size   = SRAM_SIZE_32KB;
   flash_size  = FLASH_SIZE_64KB;
