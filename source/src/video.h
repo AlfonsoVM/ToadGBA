@@ -71,6 +71,8 @@
 
 u32 frame_blend_is_active(void);
 void update_scanline(void);
+void render_pending_lines(void);
+extern u32 pending_lines;
 extern void (*update_screen)(void);
 
 void finish_screen(void);

@@ -1603,7 +1603,10 @@ CPU_ALERT_TYPE write_io_register16(u32 address, u32 value)
         obj_address = 0x14000;
 
       if (bg_mode != (dispcnt & 0x07))
+      {
+        render_pending_lines();
         oam_update = 1;
+      }
 
       if ((((dispcnt ^ value) & 0x80) != 0) && ((value & 0x80) == 0))
       {
@@ -2698,6 +2701,10 @@ CPU_ALERT_TYPE dma_transfer(DmaTransferType *dma)
   s32 dest_increment = dma_addr_control[dma->dest_direction];
 
   COUNT_DMA_CYCLES();
+
+  // Palette, VRAM or OAM
+  if ((pending_lines != 0) && (dest_ptr >= 0x05000000) && (dest_ptr < 0x08000000))
+    render_pending_lines();
 
   if (dma->length_type == DMA_16BIT)
   {

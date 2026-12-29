@@ -399,6 +399,8 @@ u32 update_gba(void)
           // Transition from vrefresh to vblank
           dispstat |= 0x01;
 
+          render_pending_lines();
+
           if (update_input() != 0)
             continue;
 
