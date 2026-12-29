@@ -1248,7 +1248,8 @@ execute_load_io_u8:
   lui $2, %hi(io_registers)       # generate upper address (delay)
   ins $2, $4, 0, 10               # generate offset
 
-  lbu $1, %lo(io_registers + 0x400)($2)
+  addiu $1, $2, %lo(io_registers) # the readable map comes after the registers
+  lbu $1, 0x400($1)
   beq $1, $0, 2f
   nop
   load_u8 io_registers, -1
@@ -1373,7 +1374,8 @@ execute_load_io_s8:
   lui $2, %hi(io_registers)       # generate upper address (delay)
   ins $2, $4, 0, 10               # generate offset
 
-  lbu $1, %lo(io_registers + 0x400)($2)
+  addiu $1, $2, %lo(io_registers) # the readable map comes after the registers
+  lbu $1, 0x400($1)
   beq $1, $0, 2f
   nop
   load_s8 io_registers, -1
@@ -1498,14 +1500,16 @@ execute_load_io_u16:
   lui $2, %hi(io_registers)       # generate upper address (delay)
   ins $2, $4, 0, 10               # generate offset
 
-  lbu $1, %lo(io_registers + 0x400)($2)
+  addiu $1, $2, %lo(io_registers) # the readable map comes after the registers
+  lbu $1, 0x400($1)
   beq $1, $0, 1f
   nop
   load_u16 io_registers, -1
 
 1:
   ins $2, $0, 0, 2
-  lbu $1, %lo(io_registers + 0x400)($2)
+  addiu $1, $2, %lo(io_registers) # the readable map comes after the registers
+  lbu $1, 0x400($1)
   beq $1, $0, 3f
 
   addu $2, $0, $0                 # value = 0 (delay)
@@ -1612,14 +1616,16 @@ execute_load_io_u16u:
   andi $4, $4, 0x3FFE             # generate offset
   addu $2, $2, $4
 
-  lbu $1, %lo(io_registers + 0x400)($2)
+  addiu $1, $2, %lo(io_registers) # the readable map comes after the registers
+  lbu $1, 0x400($1)
   beq $1, $0, 1f
   nop
   load_u16_unaligned io_registers, -1
 
 1:
   ins $2, $0, 0, 2
-  lbu $1, %lo(io_registers + 0x400)($2)
+  addiu $1, $2, %lo(io_registers) # the readable map comes after the registers
+  lbu $1, 0x400($1)
   beq $1, $0, 3f
 
   addu $2, $0, $0                 # value = 0 (delay)
@@ -1762,14 +1768,16 @@ execute_load_io_s16:
   lui $2, %hi(io_registers)       # generate upper address (delay)
   ins $2, $4, 0, 10               # generate offset
 
-  lbu $1, %lo(io_registers + 0x400)($2)
+  addiu $1, $2, %lo(io_registers) # the readable map comes after the registers
+  lbu $1, 0x400($1)
   beq $1, $0, 1f
   nop
   load_s16 io_registers, -1
 
 1:
   ins $2, $0, 0, 2
-  lbu $1, %lo(io_registers + 0x400)($2)
+  addiu $1, $2, %lo(io_registers) # the readable map comes after the registers
+  lbu $1, 0x400($1)
   beq $1, $0, 3f
 
   addu $2, $0, $0                 # value = 0 (delay)
@@ -1872,7 +1880,8 @@ execute_load_io_s16u:
   lui $2, %hi(io_registers)       # generate upper address (delay)
   ins $2, $4, 0, 10               # generate offset
 
-  lbu $1, %lo(io_registers + 0x400)($2)
+  addiu $1, $2, %lo(io_registers) # the readable map comes after the registers
+  lbu $1, 0x400($1)
   beq $1, $0, 2f
   nop
   load_s16_unaligned io_registers, -1
@@ -2013,7 +2022,8 @@ execute_load_io_u32:
   lui $2, %hi(io_registers)       # generate upper address (delay)
   ins $2, $4, 0, 10               # generate offset
 
-  lw $1, %lo(io_registers + 0x400)($2)
+  addiu $1, $2, %lo(io_registers) # the readable map comes after the registers
+  lw $1, 0x400($1)
   beq $1, $0, 3f
 
   srl $1, $1, 16
@@ -2121,7 +2131,8 @@ execute_load_io_u32u1:
   andi $4, $4, 0x3FFC             # generate offset
   addu $2, $2, $4
 
-  lw $1, %lo(io_registers + 0x400)($2)
+  addiu $1, $2, %lo(io_registers) # the readable map comes after the registers
+  lw $1, 0x400($1)
   beq $1, $0, 3f
 
   srl $1, $1, 16
@@ -2232,7 +2243,8 @@ execute_load_io_u32u2:
   andi $4, $4, 0x3FFC             # generate offset
   addu $2, $2, $4
 
-  lw $1, %lo(io_registers + 0x400)($2)
+  addiu $1, $2, %lo(io_registers) # the readable map comes after the registers
+  lw $1, 0x400($1)
   beq $1, $0, 3f
 
   srl $1, $1, 16
@@ -2342,7 +2354,8 @@ execute_load_io_u32u3:
   andi $4, $4, 0x3FFC             # generate offset
   addu $2, $2, $4
 
-  lw $1, %lo(io_registers + 0x400)($2)
+  addiu $1, $2, %lo(io_registers) # the readable map comes after the registers
+  lw $1, 0x400($1)
   beq $1, $0, 3f
 
   srl $1, $1, 16
@@ -2525,7 +2538,8 @@ execute_load_io_u32a:
   lui $2, %hi(io_registers)       # generate upper address (delay)
   ins $2, $4, 0, 10               # generate offset
 
-  lw $1, %lo(io_registers + 0x400)($2)
+  addiu $1, $2, %lo(io_registers) # the readable map comes after the registers
+  lw $1, 0x400($1)
   beq $1, $0, 3f
 
   srl $1, $1, 16
