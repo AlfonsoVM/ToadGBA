@@ -3,6 +3,7 @@
 @ baldosa por píxel, y una franja girada. BG2 y BG3 alternan línea a línea si se
 @ repiten o no fuera del mapa. Líneas 0-79 sin efectos, 80-119 con transparencia
 @ y 120-159 aclarando BG2. La línea se programa al empezar, antes de dibujarse.
+@ Con --defsym GIRO=1 las franjas están giradas, casi todas poco (ROM "giro").
 .syntax unified
 .global _start
 .arm
@@ -113,6 +114,24 @@ bucle:
 .align 2
 tabla:
 .rept 2
+.ifdef GIRO
+  franja   146,   7,        0,   146,  -7,        0
+  franja   128,   6,    74565,   128,  -6,  -0x1234
+  franja   256,   1,    34661,   256,  -1,    36864
+  franja   128,  64,      256,  -128, -64,    65280
+  franja   256,  65,        0,  -256, -65,    32640
+  franja     0,   3,    18816,     0,  -3,    19072
+  franja     1,  -1,    18416,    -1,   1,    20464
+  franja   300, -30,  -0x3210,    77,  33,   -0x800
+  franja  2048,   5,     2047,  2049,  -5, -0x10001
+  franja -2048,  64,   131072, -3000, -64,   196608
+  franja  -131,  -7,   130944,  -156,   9,    32768
+  franja     0,  64,        0,     0, -64,    32767
+  franja   200, -64,  -0x8000,   683,  17,   -0x777
+  franja    33,   2,    18431,   -33,  -2,    28672
+  franja   512, -20,        0,  1024,  40, -0x18000
+  franja   256, 256,        0,  -181, 181,    32768
+.else
   franja   256, 0,        0,    256, 0,        0
   franja   131, 0,  0x12345,    156, 0,   -0x1234
   franja  -131, 0,   0x8765,   -256, 0,   0x12000
@@ -129,4 +148,5 @@ tabla:
   franja    33, 0,   0x47FF,   -255, 0,    0x9000
   franja   683, 0,   0x0123,    682, 0,   -0x0777
   franja   512, 0,  -0x8000,    128, 0,    0x7F80
+.endif
 .endr

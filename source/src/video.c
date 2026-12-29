@@ -1283,17 +1283,18 @@ render_scanline_text_builder(transparent, alpha);
 #define affine_render_tile_visible_transparent()                              \
   ((((u32 *)tile_ptr)[0] | ((u32 *)tile_ptr)[1]) != 0)                        \
 
-// Number of pixels drawn until the source leaves the current tile.
+// Number of pixels drawn until the source leaves the current tile (mask 0x7FF) or
+// the current row of the tile (mask 0xFF).
 
-static inline u32 affine_tile_run(s32 source_x, s32 dx)
+static inline u32 affine_run(s32 source, s32 delta, s32 mask)
 {
-  s32 offset = source_x & 0x7FF;
+  s32 offset = source & mask;
 
-  if (dx > 0)
-    return (u32)(0x7FF - offset + dx) / (u32)dx;
+  if (delta > 0)
+    return (u32)(mask - offset + delta) / (u32)delta;
 
-  if (dx < 0)
-    return (u32)offset / (u32)(-dx) + 1;
+  if (delta < 0)
+    return (u32)offset / (u32)(-delta) + 1;
 
   return GBA_SCREEN_WIDTH;
 }
@@ -1303,36 +1304,78 @@ static inline u32 affine_tile_run(s32 source_x, s32 dx)
 // tiles but the first one take tile_run_min pixels or one more.
 
 #define affine_render_scale_tile_setup()                                      \
-  tile_run = affine_tile_run(source_x, dx);                                   \
+  tile_run = affine_run(source_x, dx, 0x7FF);                                 \
   if ((dx > 0) && (dx <= 0x800))                                              \
   {                                                                           \
     tile_run_min = 0x800 / (u32)dx;                                           \
     tile_run_step = tile_run_min * dx;                                        \
   }                                                                           \
 
-#define affine_render_scale_tile(combine_op, alpha_op)                        \
-  tile_ptr = tile_base + (map_base[map_offset] * 64);                         \
-  if (tile_run > (end - i))                                                   \
-    tile_run = end - i;                                                       \
-  i += tile_run;                                                              \
+// Draw a pixel of the tile at twice its width.
+
+#define affine_render_double_pixel(index, combine_op, alpha_op)               \
+  double_pixel = tile_ptr[index];                                             \
+  current_pixel = double_pixel;                                               \
+  tile_8bpp_draw_##combine_op((index * 2), none, 0, alpha_op);                \
+  current_pixel = double_pixel;                                               \
+  tile_8bpp_draw_##combine_op((index * 2) + 1, none, 0, alpha_op);            \
+
+// Draw the next pixels, that come from the same row of the same tile.
+
+#define affine_render_run(combine_op, alpha_op)                               \
   if (affine_render_tile_visible_##combine_op())                              \
   {                                                                           \
-    do                                                                        \
+    /* A whole tile at its original size */                                   \
+    if ((dx == 0x100) && (run == 8))                                          \
+    {                                                                         \
+      current_pixels = ((u32 *)tile_ptr)[0];                                  \
+      tile_8bpp_draw_four_noflip(0, combine_op, alpha_op);                    \
+      current_pixels = ((u32 *)tile_ptr)[1];                                  \
+      tile_8bpp_draw_four_noflip(4, combine_op, alpha_op);                    \
+      source_x += 0x800;                                                      \
+      advance_dest_ptr_##combine_op(8);                                       \
+    }                                                                         \
+    else if ((dx == 0x80) && (run == 16))                                     \
+    {                                                                         \
+      u32 double_pixel;                                                       \
+      affine_render_double_pixel(0, combine_op, alpha_op);                    \
+      affine_render_double_pixel(1, combine_op, alpha_op);                    \
+      affine_render_double_pixel(2, combine_op, alpha_op);                    \
+      affine_render_double_pixel(3, combine_op, alpha_op);                    \
+      affine_render_double_pixel(4, combine_op, alpha_op);                    \
+      affine_render_double_pixel(5, combine_op, alpha_op);                    \
+      affine_render_double_pixel(6, combine_op, alpha_op);                    \
+      affine_render_double_pixel(7, combine_op, alpha_op);                    \
+      source_x += 0x800;                                                      \
+      advance_dest_ptr_##combine_op(16);                                      \
+    }                                                                         \
+    else do                                                                   \
     {                                                                         \
       current_pixel = tile_ptr[(source_x >> 8) & 0x07];                       \
       tile_8bpp_draw_##combine_op(0, none, 0, alpha_op);                      \
       affine_render_next(combine_op);                                         \
-    } while (--tile_run != 0);                                                \
+    } while (--run != 0);                                                     \
   }                                                                           \
   else                                                                        \
   {                                                                           \
-    source_x += tile_run * dx;                                                \
-    advance_dest_ptr_##combine_op(tile_run);                                  \
+    source_x += run * dx;                                                     \
+    advance_dest_ptr_##combine_op(run);                                       \
   }                                                                           \
+
+#define affine_render_next_tile_run()                                         \
   if (tile_run_min != 0)                                                      \
     tile_run = tile_run_min + (((source_x & 0x7FF) + tile_run_step) < 0x800); \
   else                                                                        \
-    tile_run = affine_tile_run(source_x, dx);                                 \
+    tile_run = affine_run(source_x, dx, 0x7FF);                               \
+
+#define affine_render_scale_tile(combine_op, alpha_op)                        \
+  tile_ptr = tile_base + (map_base[map_offset] * 64);                         \
+  run = tile_run;                                                             \
+  if (run > (end - i))                                                        \
+    run = end - i;                                                            \
+  i += run;                                                                   \
+  affine_render_run(combine_op, alpha_op);                                    \
+  affine_render_next_tile_run();                                              \
 
 #define affine_render_scale(combine_op, alpha_op)                             \
 {                                                                             \
@@ -1441,6 +1484,77 @@ static inline u32 affine_tile_run(s32 source_x, s32 dx)
 }                                                                             \
 
 
+// With a slight rotation, several pixels in a row still come from the same row of
+// the same tile. Draw them together, as when there is no rotation.
+
+#define affine_render_tilt_run(combine_op, alpha_op)                          \
+  map_offset = (pixel_x / 8) + ((pixel_y / 8) << map_pitch);                  \
+  tile_ptr = tile_base + (map_base[map_offset] * 64) + ((pixel_y % 8) * 8);   \
+  run = (tile_run < row_run) ? tile_run : row_run;                            \
+  if (run > (end - i))                                                        \
+    run = end - i;                                                            \
+  i += run;                                                                   \
+  tile_run -= run;                                                            \
+  row_run -= run;                                                             \
+  next_y = source_y + ((s32)run * dy);                                        \
+  affine_render_run(combine_op, alpha_op);                                    \
+  source_y = next_y;                                                          \
+  if (tile_run == 0)                                                          \
+  {                                                                           \
+    affine_render_next_tile_run();                                            \
+  }                                                                           \
+  if (row_run == 0)                                                           \
+    row_run = affine_run(source_y, dy, 0xFF);                                 \
+
+#define affine_render_tilt(combine_op, alpha_op)                              \
+{                                                                             \
+  affine_render_bg_pixel_##combine_op(alpha_op);                              \
+  for (i = 0; i < end; i++)                                                   \
+  {                                                                           \
+    pixel_x = source_x >> 8;                                                  \
+    pixel_y = source_y >> 8;                                                  \
+                                                                              \
+    if (((u32)pixel_x < (u32)width_height) && ((u32)pixel_y < (u32)width_height))\
+    {                                                                         \
+      break;                                                                  \
+    }                                                                         \
+    affine_render_bg_##combine_op(alpha_op);                                  \
+    affine_render_next(combine_op);                                           \
+  }                                                                           \
+                                                                              \
+  affine_render_scale_tile_setup();                                           \
+  row_run = affine_run(source_y, dy, 0xFF);                                   \
+  while (i < end)                                                             \
+  {                                                                           \
+    pixel_x = source_x >> 8;                                                  \
+    pixel_y = source_y >> 8;                                                  \
+                                                                              \
+    if (((u32)pixel_x >= (u32)width_height) || ((u32)pixel_y >= (u32)width_height))\
+    {                                                                         \
+      affine_render_bg_remainder_##combine_op(alpha_op);                      \
+      break;                                                                  \
+    }                                                                         \
+                                                                              \
+    affine_render_tilt_run(combine_op, alpha_op);                             \
+  }                                                                           \
+}                                                                             \
+
+#define affine_render_tilt_wrap(combine_op, alpha_op)                         \
+{                                                                             \
+  u32 wrap_mask = width_height - 1;                                           \
+  i = 0;                                                                      \
+  affine_render_scale_tile_setup();                                           \
+  row_run = affine_run(source_y, dy, 0xFF);                                   \
+  while (i < end)                                                             \
+  {                                                                           \
+    pixel_x = (source_x >> 8) & wrap_mask;                                    \
+    pixel_y = (source_y >> 8) & wrap_mask;                                    \
+                                                                              \
+    affine_render_tilt_run(combine_op, alpha_op);                             \
+  }                                                                           \
+}                                                                             \
+
+
 // Build affine background renderers.
 
 #define render_scanline_affine_builder(combine_op, alpha_op)                  \
@@ -1461,7 +1575,9 @@ static void render_scanline_affine_##combine_op##_##alpha_op(u32 layer, u32 star
   u8 *tile_base = vram + (((bg_control >> 2) & 0x03) * (1024 * 16));          \
   u8 *tile_ptr = NULL;                                                        \
   u32 map_offset, last_map_offset = (u32)-1;                                  \
-  u32 tile_run, tile_run_min = 0;                                             \
+  u32 current_pixels;                                                         \
+  u32 run, row_run, tile_run, tile_run_min = 0;                               \
+  s32 next_y;                                                                 \
   s32 tile_run_step = 0;                                                      \
   u32 i;                                                                      \
   render_scanline_dest_##alpha_op *dest_ptr = ((render_scanline_dest_##alpha_op *)scanline) + start; \
@@ -1480,7 +1596,10 @@ static void render_scanline_affine_##combine_op##_##alpha_op(u32 layer, u32 star
       break;                                                                  \
                                                                               \
     case 0x01:                                                                \
-      affine_render_rotate(combine_op, alpha_op);                             \
+      if ((dy >= -0x40) && (dy <= 0x40))                                      \
+        affine_render_tilt(combine_op, alpha_op)                              \
+      else                                                                    \
+        affine_render_rotate(combine_op, alpha_op)                            \
       break;                                                                  \
                                                                               \
     case 0x02:                                                                \
@@ -1488,7 +1607,10 @@ static void render_scanline_affine_##combine_op##_##alpha_op(u32 layer, u32 star
       break;                                                                  \
                                                                               \
     case 0x03:                                                                \
-      affine_render_rotate_wrap(combine_op, alpha_op);                        \
+      if ((dy >= -0x40) && (dy <= 0x40))                                      \
+        affine_render_tilt_wrap(combine_op, alpha_op)                         \
+      else                                                                    \
+        affine_render_rotate_wrap(combine_op, alpha_op)                       \
       break;                                                                  \
   }                                                                           \
 }                                                                             \
@@ -2553,29 +2675,91 @@ fill_line_builder(color32);
   expand_pixel_no_dest(expand_type, pixel_source);                            \
   *screen_dest_ptr = pixel_top;                                               \
 
+// Most pixels of a scanline usually have no effect: look for groups of four that
+// only need their color. In windows, some of them may need more than that.
+
+#define expand_plain_blend                                                    \
+  1                                                                           \
+
+#define expand_plain_blend_saturate                                           \
+  1                                                                           \
+
+#define expand_plain_brighten                                                 \
+  ((bldcnt & WINDOW_INSIDE) == 0)                                             \
+
+#define expand_plain_darken                                                   \
+  expand_plain_brighten                                                       \
+
+#define expand_pixels(plain_condition, expand_one)                            \
+  i = 0;                                                                      \
+  while (i < end)                                                             \
+  {                                                                           \
+    u32 group = end - i;                                                      \
+    if (group >= 4)                                                           \
+    {                                                                         \
+      group = 4;                                                              \
+      if ((plain_condition) &&                                                \
+       (((screen_src_ptr[0] | screen_src_ptr[1] |                             \
+          screen_src_ptr[2] | screen_src_ptr[3]) & 0x00000200) == 0))         \
+      {                                                                       \
+        screen_dest_ptr[0] = palette_ram[screen_src_ptr[0] & 0x1FF];          \
+        screen_dest_ptr[1] = palette_ram[screen_src_ptr[1] & 0x1FF];          \
+        screen_dest_ptr[2] = palette_ram[screen_src_ptr[2] & 0x1FF];          \
+        screen_dest_ptr[3] = palette_ram[screen_src_ptr[3] & 0x1FF];          \
+        screen_src_ptr += 4;                                                  \
+        screen_dest_ptr += 4;                                                 \
+        i += 4;                                                               \
+        continue;                                                             \
+      }                                                                       \
+    }                                                                         \
+    i += group;                                                               \
+    do                                                                        \
+    {                                                                         \
+      expand_one;                                                             \
+      screen_src_ptr++;                                                       \
+      screen_dest_ptr++;                                                      \
+    } while (--group != 0);                                                   \
+  }                                                                           \
+
+#define expand_loop_pixel(expand_type, effect_condition, pixel_source)        \
+  pixel_source = *screen_src_ptr;                                             \
+  if (effect_condition != 0)                                                  \
+  {                                                                           \
+    expand_pixel(expand_type, pixel_source);                                  \
+  }                                                                           \
+  else                                                                        \
+  {                                                                           \
+    *screen_dest_ptr = palette_ram[pixel_source & 0x1FF];                     \
+    effect_window_##expand_type(pixel_source, *screen_dest_ptr);              \
+  }                                                                           \
+
 #define expand_loop(expand_type, effect_condition, pixel_source)              \
   screen_src_ptr += start;                                                    \
   screen_dest_ptr += start;                                                   \
                                                                               \
   end -= start;                                                               \
                                                                               \
-  for (i = 0; i < end; i++)                                                   \
+  expand_pixels(expand_plain_##expand_type,                                   \
+   expand_loop_pixel(expand_type, effect_condition, pixel_source));           \
+
+
+#define expand_loop_partial_alpha_pixel(alpha_expand, expand_type)            \
+  pixel_pair = *screen_src_ptr;                                               \
+  if (effect_condition_fade(pixel_pair) != 0)                                 \
   {                                                                           \
-    pixel_source = *screen_src_ptr;                                           \
-    if (effect_condition != 0)                                                \
+    if (effect_condition_alpha != 0)                                          \
     {                                                                         \
-      expand_pixel(expand_type, pixel_source);                                \
+      expand_pixel(alpha_expand, pixel_pair);                                 \
     }                                                                         \
     else                                                                      \
     {                                                                         \
-      *screen_dest_ptr = palette_ram[pixel_source & 0x1FF];                   \
-      effect_window_##expand_type(pixel_source, *screen_dest_ptr);            \
+      expand_pixel(expand_type, pixel_pair);                                  \
     }                                                                         \
-                                                                              \
-    screen_src_ptr++;                                                         \
-    screen_dest_ptr++;                                                        \
   }                                                                           \
-
+  else                                                                        \
+  {                                                                           \
+    *screen_dest_ptr = palette_ram[pixel_pair & 0x1FF];                       \
+  }                                                                           \
 
 #define expand_loop_partial_alpha(alpha_expand, expand_type)                  \
   screen_src_ptr += start;                                                    \
@@ -2583,28 +2767,7 @@ fill_line_builder(color32);
                                                                               \
   end -= start;                                                               \
                                                                               \
-  for (i = 0; i < end; i++)                                                   \
-  {                                                                           \
-    pixel_pair = *screen_src_ptr;                                             \
-    if (effect_condition_fade(pixel_pair) != 0)                               \
-    {                                                                         \
-      if (effect_condition_alpha != 0)                                        \
-      {                                                                       \
-        expand_pixel(alpha_expand, pixel_pair);                               \
-      }                                                                       \
-      else                                                                    \
-      {                                                                       \
-        expand_pixel(expand_type, pixel_pair);                                \
-      }                                                                       \
-    }                                                                         \
-    else                                                                      \
-    {                                                                         \
-      *screen_dest_ptr = palette_ram[pixel_pair & 0x1FF];                     \
-    }                                                                         \
-                                                                              \
-    screen_src_ptr++;                                                         \
-    screen_dest_ptr++;                                                        \
-  }                                                                           \
+  expand_pixels(1, expand_loop_partial_alpha_pixel(alpha_expand, expand_type));\
 
 
 #define expand_partial_alpha(expand_type)                                     \

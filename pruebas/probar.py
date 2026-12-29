@@ -21,6 +21,7 @@ PRUEBAS = {
     "flags": None,     # ROM propia, se genera con pruebas/flags/generar.py
     "fundido": None,   # ROM propia, pruebas/fundido/fundido.s
     "afin": None,      # ROM propia, pruebas/afin/afin.s
+    "giro": None,      # la misma, con los fondos girados
 }
 MODELOS = {"1000": 0, "3000": 1}   # PSPModel en ppsspp.ini
 AQUI = Path(__file__).resolve().parent
@@ -40,9 +41,9 @@ def config():
     return struct.pack("<50I", *o, 14, 4, 5, 15, 6, 7, 1, 2, 0, 3, 9, 8, 0, 1, 2, 3)
 
 
-def ensamblar(fuente, destino):
+def ensamblar(fuente, destino, *opciones):
     o, elf = destino.with_suffix(".o"), destino.with_suffix(".elf")
-    subprocess.run(["arm-none-eabi-as", "-mcpu=arm7tdmi", "-o", o, fuente], check=True)
+    subprocess.run(["arm-none-eabi-as", "-mcpu=arm7tdmi", *opciones, "-o", o, fuente], check=True)
     subprocess.run(["arm-none-eabi-ld", "-Ttext=0x08000000", "-o", elf, o], check=True)
     subprocess.run(["arm-none-eabi-objcopy", "-O", "binary", elf, destino], check=True)
 
@@ -99,6 +100,7 @@ def main():
     subprocess.run([sys.executable, str(AQUI / "flags/generar.py"), str(a.salida / "flags.gba")], check=True)
     for n in ("fundido", "afin"):
         ensamblar(AQUI / n / f"{n}.s", a.salida / f"{n}.gba")
+    ensamblar(AQUI / "afin/afin.s", a.salida / "giro.gba", "--defsym", "GIRO=1")
     filas, fallos = [], 0
     for nombre, ruta in PRUEBAS.items():
         ref = AQUI / "referencias" / f"{nombre}.png"
