@@ -198,7 +198,7 @@
     [MSG_OVERLAY_ENABLE] = "Show : %s",
     [MSG_OVERLAY_X] = "Game position X : %d",
     [MSG_OVERLAY_Y] = "Game position Y : %d",
-    [MSG_HELP_OVERLAY_IMAGE] = "The PNG files of the overlays folder.",
+    [MSG_HELP_OVERLAY_IMAGE] = "The .ovl files of the overlays folder.",
     [MSG_HELP_OVERLAY_ENABLE] = "Draw the image around the game.",
     [MSG_HELP_OVERLAY_POSITION] = "Move the game to the hole of the\nimage. 120 and 56 are the center.",
     [MSG_SYSTEM_LANGUAGE] = "Language : %s",

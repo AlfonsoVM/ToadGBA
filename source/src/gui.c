@@ -20,6 +20,7 @@
 
 #include "common.h"
 #include "menu_draw.h"
+#include "cover.h"
 #include "version.h"
 #include <pspiofilemgr.h>
 
@@ -366,6 +367,8 @@ typedef struct
 } FileList;
 
 #define BROWSER_ROWS 17
+#define COVER_IDLE_FRAMES 12
+#define COVER_FOLDER "Imgs"
 
 static void add_file_entry(FileList *list, const char *name, u32 size, FILE_ENTRY_TYPE type)
 {
@@ -481,7 +484,9 @@ static s32 read_file_list(FileList *list, const char *path, const char **wildcar
 
     if (FIO_S_ISDIR(file.d_stat.st_mode) != 0)
     {
-      add_file_entry(list, file.d_name, 0, ENTRY_FOLDER);
+      // The covers are not for playing
+      if ((has_recent_games == 0) || (strcasecmp(file.d_name, COVER_FOLDER) != 0))
+        add_file_entry(list, file.d_name, 0, ENTRY_FOLDER);
     }
     else if (ext != NULL)
     {
@@ -526,9 +531,10 @@ static void get_file_info(const FileEntry *entry, u32 is_rom, char *title, char 
 {
   const char *name = strrchr(entry->name, '/');
   char path[MAX_PATH];
-  u32 i;
+  u32 length;
 
   name = (name != NULL) ? (name + 1) : entry->name;
+  length = strlen(name);
   title[0] = text[0] = 0;
 
   if (entry->type == ENTRY_PARENT)
@@ -537,11 +543,14 @@ static void get_file_info(const FileEntry *entry, u32 is_rom, char *title, char 
     return;
   }
 
-  // The end of a long name goes to the next line
-  snprintf(title, 39, "%s", name);
+  if ((is_rom != 0) && (entry->type != ENTRY_FOLDER) && (strrchr(name, '.') != NULL))
+    length = strrchr(name, '.') - name;
 
-  if (strlen(name) > 38)
-    snprintf(text, 40, "%.38s\n", name + 38);
+  // The end of a long name goes to the next line
+  snprintf(title, 39, "%.*s", (int)length, name);
+
+  if (length > 38)
+    snprintf(text, 41, "%.*s\n", (int)((length > 76) ? 38 : (length - 38)), name + 38);
 
   if (entry->type == ENTRY_FOLDER)
   {
@@ -564,25 +573,39 @@ static void get_file_info(const FileEntry *entry, u32 is_rom, char *title, char 
 
   if (is_rom != 0)
   {
-    char save_name[MAX_FILE];
-
-    snprintf(save_name, sizeof(save_name) - 4, "%s", name);
-
-    for (i = strlen(save_name); i > 0; i--)
-    {
-      if (save_name[i - 1] == '.')
-      {
-        save_name[i - 1] = 0;
-        break;
-      }
-    }
-
-    snprintf(path, sizeof(path), "%s%s.sav", dir_save, save_name);
+    snprintf(path, sizeof(path), "%s%.*s.sav", dir_save, (int)length, name);
     strcat(text, MSG[(file_exists(path) != 0) ? MSG_BROWSER_SAVED : MSG_BROWSER_NOT_SAVED]);
   }
 }
 
-static void draw_file_browser(const FileList *list, u32 selected, u32 first, const char *path, const char *title, const char *info, u32 is_folder_mode, u32 is_rom)
+// The cover of a game: name.png, next to it or in Imgs. The game can be a path or a file
+// of the current directory.
+
+static u32 load_cover(const char *game, u16 *screen)
+{
+  const char *name = strrchr(game, '/');
+  const char *ext = strrchr(game, '.');
+  char path[MAX_PATH];
+  u32 folder_length;
+  u32 name_length;
+
+  name = (name != NULL) ? (name + 1) : game;
+  folder_length = name - game;
+  name_length = (ext > name) ? (u32)(ext - name) : strlen(name);
+
+  if ((folder_length + name_length + 10) > MAX_PATH)
+    return 0;
+
+  sprintf(path, "%.*s" COVER_FOLDER "/%.*s.png", (int)folder_length, game, (int)name_length, name);
+
+  if (load_png_image(path, screen, COLOR_BG) != 0)
+    return 1;
+
+  sprintf(path, "%.*s.png", (int)(folder_length + name_length), game);
+  return load_png_image(path, screen, COLOR_BG);
+}
+
+static void draw_file_browser(const FileList *list, u32 selected, u32 first, const char *path, const char *title, const char *info, u16 *cover, u32 is_folder_mode, u32 is_rom)
 {
   static char time_str[40];
   static char batt_str[40];
@@ -637,6 +660,9 @@ static void draw_file_browser(const FileList *list, u32 selected, u32 first, con
   if (list->num == 0)
     print_string(MSG[MSG_BROWSER_EMPTY], MENU_LIST_X + 8, MENU_LIST_Y, COLOR_DIM_TEXT, BG_NO_FILL);
 
+  if (cover != NULL)
+    blit_to_screen(cover, GBA_SCREEN_WIDTH, GBA_SCREEN_HEIGHT, MENU_IMAGE_X, MENU_IMAGE_Y);
+
   draw_menu_scroll_bar(first, BROWSER_ROWS, list->num);
   draw_menu_info(title, info);
 
@@ -663,6 +689,7 @@ s32 load_file(const char **wildcards, char *result, char *default_dir_name)
   const u32 is_folder_mode = (wildcards == NULL) || (wildcards[0] == NULL);
   u32 is_rom = 0;
   s32 return_value = 1;
+  u16 *cover = NULL;
   u32 i;
 
   for (i = 0; (is_folder_mode == 0) && (wildcards[i] != NULL); i++)
@@ -674,26 +701,35 @@ s32 load_file(const char **wildcards, char *result, char *default_dir_name)
   if (default_dir_name != NULL)
     chdir(default_dir_name);
 
+  // Without memory there are no covers
+  if (is_rom != 0)
+    cover = (u16 *)malloc(GBA_SCREEN_SIZE);
+
   while (return_value == 1)
   {
     u32 selected = 0;
     u32 first = 0;
     u32 described = ~0u;
+    u32 idle_frames = 0;
+    u32 has_cover = 0;
     u32 repeat = 1;
 
     if (getcwd(path, MAX_PATH - 1) == NULL)
-      return -1;
+    {
+      return_value = -1;
+      break;
+    }
 
     if ((path[0] == 0) || (path[strlen(path) - 1] != '/'))
       strcat(path, "/");
 
     if (read_file_list(&list, path, wildcards, is_rom) < 0)
     {
-      free_file_list(&list);
-      return -1;
+      return_value = -1;
+      break;
     }
 
-    // The folder that we come from, or the first one that is not the way back
+    // The folder that we come from, or something that is not the way back
     for (i = 0; (i < list.num) && (last_folder[0] != 0); i++)
     {
       if ((list.entry[i].type == ENTRY_FOLDER) && (strcmp(list.entry[i].name, last_folder) == 0))
@@ -701,7 +737,19 @@ s32 load_file(const char **wildcards, char *result, char *default_dir_name)
     }
 
     if ((selected == 0) && (list.num > 1) && (list.entry[0].type == ENTRY_PARENT))
+    {
       selected = 1;
+
+      // Better a game, if there are some
+      for (i = 1; (i < list.num) && (is_rom != 0) && (last_folder[0] == 0); i++)
+      {
+        if (list.entry[i].type == ENTRY_FILE)
+        {
+          selected = i;
+          break;
+        }
+      }
+    }
 
     if (selected >= BROWSER_ROWS)
       first = selected - (BROWSER_ROWS / 2);
@@ -718,9 +766,20 @@ s32 load_file(const char **wildcards, char *result, char *default_dir_name)
       {
         get_file_info(&list.entry[selected], is_rom, title, info);
         described = selected;
+        idle_frames = 0;
+        has_cover = 0;
       }
 
-      draw_file_browser(&list, selected, first, path, title, info, is_folder_mode, is_rom);
+      // Not while the list is moving, because it takes a while
+      if ((cover != NULL) && (list.num != 0) && (++idle_frames == COVER_IDLE_FRAMES))
+      {
+        entry = &list.entry[selected];
+
+        if ((entry->type == ENTRY_RECENT) || (entry->type == ENTRY_FILE))
+          has_cover = load_cover(entry->name, cover);
+      }
+
+      draw_file_browser(&list, selected, first, path, title, info, (has_cover != 0) ? cover : NULL, is_folder_mode, is_rom);
 
       __draw_volume_status(1);
       flip_screen(1);
@@ -811,6 +870,9 @@ s32 load_file(const char **wildcards, char *result, char *default_dir_name)
 
     free_file_list(&list);
   }
+
+  free_file_list(&list);
+  free(cover);
 
   return return_value;
 }
@@ -2020,9 +2082,14 @@ u32 menu(void)
   source_screen  = copy_screen_without_color_options(current_screen);
 
   if (gamepak_filename[0] == 0)
+  {
     close_gamepak();
+    menu_level[0].option = 4;   // choose a game
+  }
   else
+  {
     change_ext(gamepak_filename, menu_game_title, "");
+  }
 
   for (i = 0; i < 10; i++)
     read_state_text(i, NULL);

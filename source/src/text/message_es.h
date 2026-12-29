@@ -197,7 +197,7 @@
     [MSG_OVERLAY_ENABLE] = "Mostrar : %s",
     [MSG_OVERLAY_X] = "Posición X : %d",
     [MSG_OVERLAY_Y] = "Posición Y : %d",
-    [MSG_HELP_OVERLAY_IMAGE] = "Los archivos PNG de la carpeta\noverlays.",
+    [MSG_HELP_OVERLAY_IMAGE] = "Los archivos .ovl de la carpeta\noverlays.",
     [MSG_HELP_OVERLAY_ENABLE] = "Dibujar la imagen alrededor del juego.",
     [MSG_HELP_OVERLAY_POSITION] = "Mover el juego al hueco de la imagen.\n120 y 56 son el centro.",
     [MSG_SYSTEM_LANGUAGE] = "Idioma : %s",
