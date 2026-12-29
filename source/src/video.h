@@ -129,6 +129,7 @@ typedef struct
   tile_render_function color32_render_base;
   tile_render_function color32_render_transparent;
   tile_render_function direct_render_transparent;
+  tile_render_function direct_add_render_transparent;
 } TileLayerRenderStruct;
 
 typedef struct

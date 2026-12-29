@@ -52,6 +52,7 @@ int (*__draw_volume_status)(int draw);
 #define render_scanline_dest_alpha_obj      u32
 #define render_scanline_dest_color16        u16
 #define render_scanline_dest_direct         u16
+#define render_scanline_dest_direct_add     u16
 #define render_scanline_dest_color32        u32
 #define render_scanline_dest_partial_alpha  u32
 #define render_scanline_dest_copy_tile      u16
@@ -245,7 +246,9 @@ static void render_scanline_text_transparent_color32(u32 layer, u32 start, u32 e
 static void render_scanline_text_base_alpha(u32 layer, u32 start, u32 end, void *scanline);
 static void render_scanline_text_transparent_alpha(u32 layer, u32 start, u32 end, void *scanline);
 static void render_scanline_text_transparent_direct(u32 layer, u32 start, u32 end, void *scanline);
+static void render_scanline_text_transparent_direct_add(u32 layer, u32 start, u32 end, void *scanline);
 static void render_scanline_affine_transparent_direct(u32 layer, u32 start, u32 end, void *scanline);
+static void render_scanline_affine_transparent_direct_add(u32 layer, u32 start, u32 end, void *scanline);
 static void render_scanline_affine_base_normal(u32 layer, u32 start, u32 end, void *scanline);
 static void render_scanline_affine_transparent_normal(u32 layer, u32 start, u32 end, void *scanline);
 static void render_scanline_affine_base_color16(u32 layer, u32 start, u32 end, void *scanline);
@@ -400,6 +403,26 @@ static void order_layers(u8 layer_flags);
       pixel_top |= 0x0000001F;                                                \
   }                                                                           \
   pixel_top &= 0x03E07C1F;                                                    \
+  dest_ptr[index] = (pixel_top >> 16) | pixel_top;                            \
+
+
+// The same when the target B keeps all its brightness, as games do with lights and
+// flashes: blend_palette has the final amount to add, and nothing is multiplied.
+
+#define tile_expand_transparent_direct_add(index)                             \
+  pixel_bottom = dest_ptr[index];                                             \
+  pixel_bottom = (pixel_bottom | (pixel_bottom << 16)) & 0x03E07C1F;          \
+  pixel_top = blend_palette[current_pixel] + pixel_bottom;                    \
+  if ((pixel_top & 0x04008020) != 0)                                          \
+  {                                                                           \
+    if ((pixel_top & 0x04000000) != 0)                                        \
+      pixel_top |= 0x03E00000;                                                \
+    if ((pixel_top & 0x00008000) != 0)                                        \
+      pixel_top |= 0x00007C00;                                                \
+    if ((pixel_top & 0x00000020) != 0)                                        \
+      pixel_top |= 0x0000001F;                                                \
+    pixel_top &= 0x03E07C1F;                                                  \
+  }                                                                           \
   dest_ptr[index] = (pixel_top >> 16) | pixel_top;                            \
 
 
@@ -849,6 +872,9 @@ static void order_layers(u8 layer_flags);
 #define tile_4bpp_draw_visible_direct(combine_op, flip_op)                    \
   tile_4bpp_draw_eight_##flip_op(combine_op, direct)                          \
 
+#define tile_4bpp_draw_visible_direct_add(combine_op, flip_op)                \
+  tile_4bpp_draw_eight_##flip_op(combine_op, direct_add)                      \
+
 #define tile_4bpp_draw_visible_alpha_obj(combine_op, flip_op)                 \
   tile_4bpp_draw_eight_##flip_op(combine_op, alpha_obj)                       \
 
@@ -1248,26 +1274,30 @@ static void order_layers(u8 layer_flags);
   render_scanline_extra_variables_transparent_color()                         \
 
 // Colors of the BG palette, expanded and multiplied by the weight of the target A.
-// Only calculated again if the palette or the weight changes.
+// Only calculated again if the palette, the weight or the use changes. With is_add
+// they are also divided, ready to be added.
 
 static u32 ALIGN_DATA blend_palette[256];
 
-static void update_blend_palette(u32 blend_a)
+static void update_blend_palette(u32 blend_a, u32 is_add)
 {
   static u32 last_blend_a = ~0u;
+  static u32 last_is_add = 0;
   u32 i;
 
-  if ((palette_update == 0) && (blend_a == last_blend_a))
+  if ((palette_update == 0) && (blend_a == last_blend_a) && (is_add == last_is_add))
     return;
 
   for (i = 0; i < 256; i++)
   {
     u32 color = palette_ram[i];
-    blend_palette[i] = ((color | (color << 16)) & 0x03E07C1F) * blend_a;
+    color = ((color | (color << 16)) & 0x03E07C1F) * blend_a;
+    blend_palette[i] = (is_add != 0) ? ((color >> 4) & 0x03E07C1F) : color;
   }
 
   palette_update = 0;
   last_blend_a = blend_a;
+  last_is_add = is_add;
 }
 
 #define render_scanline_extra_variables_transparent_direct(bg_type)           \
@@ -1276,7 +1306,12 @@ static void update_blend_palette(u32 blend_a)
   u32 blend_b = (pIO_REG(REG_BLDALPHA) >> 8) & 0x1F;                          \
   blend_a = LIMIT_MAX(blend_a, 16);                                           \
   blend_b = LIMIT_MAX(blend_b, 16);                                           \
-  update_blend_palette(blend_a);                                              \
+  update_blend_palette(blend_a, 0);                                           \
+
+#define render_scanline_extra_variables_transparent_direct_add(bg_type)       \
+  u32 pixel_top, pixel_bottom;                                                \
+  u32 blend_a = pIO_REG(REG_BLDALPHA) & 0x1F;                                 \
+  update_blend_palette(LIMIT_MAX(blend_a, 16), 1);                            \
 
 
 // Build text scanline rendering functions.
@@ -1355,6 +1390,7 @@ render_scanline_text_builder(transparent, color32);
 render_scanline_text_builder(base, alpha);
 render_scanline_text_builder(transparent, alpha);
 render_scanline_text_builder(transparent, direct);
+render_scanline_text_builder(transparent, direct_add);
 
 
 #define affine_render_bg_pixel_normal()                                       \
@@ -1753,6 +1789,7 @@ render_scanline_affine_builder(transparent, color32);
 render_scanline_affine_builder(base, alpha);
 render_scanline_affine_builder(transparent, alpha);
 render_scanline_affine_builder(transparent, direct);
+render_scanline_affine_builder(transparent, direct_add);
 
 
 #define bitmap_render_pixel_mode3(alpha_op)                                   \
@@ -1939,7 +1976,8 @@ render_scanline_bitmap_builder(mode5, normal, 160, 128);
   render_scanline_##type##_transparent_color16,                               \
   render_scanline_##type##_base_color32,                                      \
   render_scanline_##type##_transparent_color32,                               \
-  render_scanline_##type##_transparent_direct                                 \
+  render_scanline_##type##_transparent_direct,                                \
+  render_scanline_##type##_transparent_direct_add                             \
 }                                                                             \
 
 
@@ -3125,7 +3163,10 @@ static u32 render_layers_direct_blend(u16 *scanline, u32 start, u32 end, u32 ena
     }
     else if ((s32)layer_order_pos == blend_pos)
     {
-      layer_renderers[current_layer].direct_render_transparent(current_layer, start, end, scanline);
+      if ((pIO_REG(REG_BLDALPHA) & 0x1F00) >= 0x1000)
+        layer_renderers[current_layer].direct_add_render_transparent(current_layer, start, end, scanline);
+      else
+        layer_renderers[current_layer].direct_render_transparent(current_layer, start, end, scanline);
     }
     else if (is_empty != 0)
     {
