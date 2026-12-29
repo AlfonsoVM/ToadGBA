@@ -3380,8 +3380,9 @@ execute_spsr_restore:
   jr $2                           # jump to it
   restore_registers_1             # restore registers 2/2 (delay)
 
+# User and system modes have no SPSR, so CPSR does not change, but it is still a branch
 no_spsr_restore:
-  jr $ra
+  j mips_indirect_branch_arm
   nop
 
 # $4: new cpsr
