@@ -52,6 +52,11 @@ CFLAGS = \
  -Wall -Wundef -Wpointer-arith -Wbad-function-cast -Wwrite-strings -Wmissing-prototypes -Wsign-compare \
  -DZLIB_CONST
 
+# Las funciones que mas se usan van en el orden de orden.ld, para que no choquen en la
+# cache de codigo (ver pruebas/orden/LEEME.md)
+CFLAGS += -ffunction-sections -falign-functions=64
+LDFLAGS += -Wl,--section-ordering-file=orden.ld
+
 ASFLAGS = ${CFLAGS}
 
 INCDIR = SDK/include src src/zlib src/libpower
