@@ -1516,9 +1516,10 @@ u32 menu(void)
 
   const char *filter_options[] =
   {
-    MSG[MSG_OFF],
-    MSG[MSG_ON],
-    "Sharp Bilinear"
+    "Off",
+    "Bilinear",
+    "Sharp Bilinear",
+    "Smooth"
   };
 
   const char *scale_options[] =
@@ -2248,7 +2249,7 @@ u32 menu(void)
 
     {NULL, NULL, NULL, "Aspect Ratio    : %s", (void*)aspect_ratio_options, &option_aspect_ratio, 4, 0, 2, STRING_SELECTION_OPTION},
 
-    STRING_SELECTION_OPTION(NULL, MSG[MSG_OPTION_MENU_2], filter_options, &option_screen_filter, 3, MSG_OPTION_MENU_HELP_2, 3),
+    STRING_SELECTION_OPTION(NULL, MSG[MSG_OPTION_MENU_2], filter_options, &option_screen_filter, FILTER_COUNT, MSG_OPTION_MENU_HELP_2, 3),
 
     STRING_SELECTION_OPTION(NULL, MSG[MSG_OPTION_MENU_SHOW_FPS], on_off_options, &psp_fps_debug, 2, MSG_OPTION_MENU_HELP_SHOW_FPS, 4),
 
@@ -2262,7 +2263,7 @@ u32 menu(void)
 
     NUMERIC_SELECTION_OPTION(NULL, MSG[MSG_VIDEO_COLORTEMP], &option_colortemp, COLORTEMP_MAX + 1, MSG_HELP_VIDEO_COLORTEMP, 9),
 
-    STRING_SELECTION_OPTION(NULL, MSG[MSG_VIDEO_GRID], ((const char*[]){"Off","Subtle","Full GBA"}), &option_grid, GRID_MAX + 1, MSG_HELP_VIDEO_GRID, 10),
+    STRING_SELECTION_OPTION(NULL, MSG[MSG_VIDEO_GRID], ((const char*[]){"Off","Soft","Medium","Strong"}), &option_grid, GRID_MAX + 1, MSG_HELP_VIDEO_GRID, 10),
 
     {NULL, NULL, NULL, "Frame Blending  : %s", (void*)((const char*[]){"Off","On","Auto"}), &option_frame_blend, 3, 0, 11, STRING_SELECTION_OPTION},
 
@@ -2517,8 +2518,6 @@ u32 menu(void)
     enable_disable_options[1]   = MSG[MSG_ENABLED];
     on_off_options[0]           = MSG[MSG_OFF];
     on_off_options[1]           = MSG[MSG_ON];
-    filter_options[0]           = MSG[MSG_OFF];
-    filter_options[1]           = MSG[MSG_ON];
     scale_options[0]            = MSG[MSG_SCN_SCALED_NONE];
     scale_options[1]            = MSG[MSG_SCN_SCALED_X15_GU];
     scale_options[2]            = MSG[MSG_SCN_SCALED_X15_SW];
