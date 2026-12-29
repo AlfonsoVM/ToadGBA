@@ -792,6 +792,42 @@ const char *message[2][MSG_END] =
     // MSG_ERR_QUIT
     "�����{�^���������ƏI�����܂��B",
 
+    // MSG_MAIN_MENU_SAVING
+    "Saving options",
+
+    // MSG_MAIN_MENU_HELP_SAVING
+    "X:Automatic saves and resume",
+
+    // MSG_SAVING_MENU_0
+    "Resume last game     : %s",
+
+    // MSG_SAVING_MENU_1
+    "Auto save/load state : %s",
+
+    // MSG_SAVING_MENU_HELP_0
+    "Left/Right: open the last game at startup  O:Back",
+
+    // MSG_SAVING_MENU_HELP_1
+    "Left/Right: state saved on exit, loaded on start  O:Back",
+
+    // MSG_VIDEO_ASPECT
+    "Aspect ratio    : %s",
+
+    // MSG_VIDEO_FRAME_BLEND
+    "Frame blending  : %s",
+
+    // MSG_OPTION_MENU_COMPATIBILITY
+    "Compatibility   : %s",
+
+    // MSG_HELP_VIDEO_ASPECT
+    "Left/Right: Zoom, Stretch and 4:3 use the full height  O:Back",
+
+    // MSG_HELP_VIDEO_FRAME_BLEND
+    "Left/Right: mix frames, for flickering games  O:Back",
+
+    // MSG_OPTION_MENU_HELP_COMPATIBILITY
+    "Left/Right: exact but slower, from the next load  O:Back",
+
     // MSG_BLANK
     ""
   },

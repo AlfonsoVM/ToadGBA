@@ -315,16 +315,17 @@ MenuType overlay_menu_global = {
 };
 
 // Saving options submenu
-MenuOptionType saving_options_global[2] = {
-  STRING_SELECTION_OPTION(NULL, "Resume last game: %s", global_yes_no_options, &option_resume_on_boot, 2, 0, 0),
-  STRING_SELECTION_OPTION(NULL, "Auto save/load state: %s", global_yes_no_options, &option_auto_save_state, 2, 0, 1),
+MenuOptionType saving_options_global[3] = {
+  STRING_SELECTION_OPTION(NULL, NULL, global_yes_no_options, &option_resume_on_boot, 2, MSG_SAVING_MENU_HELP_0, 0),
+  STRING_SELECTION_OPTION(NULL, NULL, global_yes_no_options, &option_auto_save_state, 2, MSG_SAVING_MENU_HELP_1, 1),
+  SUBMENU_OPTION(NULL, NULL, MSG_OPTION_MENU_HELP_11, 2),
 };
 
 MenuType saving_menu_global = {
   NULL, // init_function
   NULL, // passive_function  
   saving_options_global,
-  2
+  3
 };
 
 // Initialize overlays at emulator boot - called from main.c
@@ -487,6 +488,13 @@ static void overlay_offset_changed(void)
 // This function is no longer needed - arrays are initialized at compile time
 
 // Initialize overlay menu structure - to be called when we have MSG available
+static void update_saving_menu(void)
+{
+  saving_options_global[0].display_string = MSG[MSG_SAVING_MENU_0];
+  saving_options_global[1].display_string = MSG[MSG_SAVING_MENU_1];
+  saving_options_global[2].display_string = MSG[MSG_OPTION_MENU_11];
+}
+
 static void init_overlay_menu_late(void) {
     /*FILE *debug_log = fopen("toadgba_debug.log", "a");
     if (debug_log) {
@@ -497,7 +505,7 @@ static void init_overlay_menu_late(void) {
     overlay_options_global[0].display_string = MSG[MSG_OVERLAY_MENU_0];
     overlay_options_global[0].options = (void*)overlay_name_options;
     overlay_options_global[0].current_option = &option_overlay_selected;
-    overlay_options_global[0].num_options = MAX_OVERLAYS;
+    overlay_options_global[0].num_options = num_overlays;
     overlay_options_global[0].help_string = MSG_OVERLAY_MENU_HELP_0;
     overlay_options_global[0].line_number = 0;
     overlay_options_global[0].passive_function = overlay_changed;
@@ -1496,6 +1504,7 @@ u32 menu(void)
     global_yes_no_options[1] = MSG[MSG_YES];
     
     // Set up overlay menu with MSG and global yes_no_options now available
+    update_saving_menu();
     init_overlay_menu_late();
     overlay_options_global[1].options = (void*)global_yes_no_options;
     
@@ -1588,13 +1597,18 @@ u32 menu(void)
 
   const char *aspect_ratio_options[] =
   {
-    "Core Provided (3:2)", "Zoom (Fill Screen)", "Stretch (Full PSP)", "4:3 Pillarbox"
+    "3:2 (GBA)", "Zoom", "Stretch", "4:3"
   };
 
-  // Since we can't add messages to the message system, use direct string pointers cast as message indices
-  // This is a hack but avoids breaking the message system alignment
-  const char aspect_ratio_label[] = "Aspect Ratio: %s";
-  const char aspect_ratio_help[] = "Left/Right: Select aspect ratio";
+  const char *grid_options[] =
+  {
+    "Off", "Soft", "Medium", "Strong"
+  };
+
+  const char *frame_blend_options[] =
+  {
+    "Off", "On", "Auto"
+  };
 
   // Dynamic overlay options will be updated by scan_overlay_files()
   // overlay_name_options is now a global variable
@@ -2229,6 +2243,7 @@ u32 menu(void)
     option_saturation          = SATURATION_DEFAULT;
     option_colortemp           = COLORTEMP_DEFAULT;
     option_frame_blend         = 0;
+    option_grid                = GRID_DEFAULT;
     option_color_r             = COLOR_RGB_DEFAULT;
     option_color_g             = COLOR_RGB_DEFAULT;
     option_color_b             = COLOR_RGB_DEFAULT;
@@ -2247,7 +2262,7 @@ u32 menu(void)
 
     NUMERIC_SELECTION_OPTION(NULL, MSG[MSG_OPTION_MENU_1], &option_screen_mag, 201, MSG_OPTION_MENU_HELP_1, 1),
 
-    {NULL, NULL, NULL, "Aspect Ratio    : %s", (void*)aspect_ratio_options, &option_aspect_ratio, 4, 0, 2, STRING_SELECTION_OPTION},
+    STRING_SELECTION_OPTION(NULL, MSG[MSG_VIDEO_ASPECT], aspect_ratio_options, &option_aspect_ratio, 4, MSG_HELP_VIDEO_ASPECT, 2),
 
     STRING_SELECTION_OPTION(NULL, MSG[MSG_OPTION_MENU_2], filter_options, &option_screen_filter, FILTER_COUNT, MSG_OPTION_MENU_HELP_2, 3),
 
@@ -2263,9 +2278,9 @@ u32 menu(void)
 
     NUMERIC_SELECTION_OPTION(NULL, MSG[MSG_VIDEO_COLORTEMP], &option_colortemp, COLORTEMP_MAX + 1, MSG_HELP_VIDEO_COLORTEMP, 9),
 
-    STRING_SELECTION_OPTION(NULL, MSG[MSG_VIDEO_GRID], ((const char*[]){"Off","Soft","Medium","Strong"}), &option_grid, GRID_MAX + 1, MSG_HELP_VIDEO_GRID, 10),
+    STRING_SELECTION_OPTION(NULL, MSG[MSG_VIDEO_GRID], grid_options, &option_grid, GRID_MAX + 1, MSG_HELP_VIDEO_GRID, 10),
 
-    {NULL, NULL, NULL, "Frame Blending  : %s", (void*)((const char*[]){"Off","On","Auto"}), &option_frame_blend, 3, 0, 11, STRING_SELECTION_OPTION},
+    STRING_SELECTION_OPTION(NULL, MSG[MSG_VIDEO_FRAME_BLEND], frame_blend_options, &option_frame_blend, 3, MSG_HELP_VIDEO_FRAME_BLEND, 11),
 
     NUMERIC_SELECTION_OPTION(NULL, MSG[MSG_VIDEO_COLOR_R], &option_color_r, COLOR_RGB_MAX + 1, MSG_HELP_VIDEO_COLOR_RGB, 12),
 
@@ -2287,7 +2302,7 @@ u32 menu(void)
 
     STRING_SELECTION_OPTION(NULL, MSG[MSG_OPTION_MENU_5], clock_speed_options, &option_clock_speed, 4, MSG_OPTION_MENU_HELP_5, 2),
 
-    {NULL, NULL, NULL, "Compatibility   : %s", (void*)on_off_options, &option_compatibility_mode, 2, MSG_OPTION_MENU_HELP_7, 3, STRING_SELECTION_OPTION},
+    STRING_SELECTION_OPTION(NULL, MSG[MSG_OPTION_MENU_COMPATIBILITY], on_off_options, &option_compatibility_mode, 2, MSG_OPTION_MENU_HELP_COMPATIBILITY, 3),
 
     STRING_SELECTION_OPTION(NULL, MSG[MSG_OPTION_MENU_7], stack_optimize_options, &option_stack_optimize, 2, MSG_OPTION_MENU_HELP_7, 4),
 
@@ -2486,7 +2501,7 @@ u32 menu(void)
 
     SUBMENU_OPTION(&analog_config_menu, MSG[MSG_MAIN_MENU_6], MSG_MAIN_MENU_HELP_6, 8),
 
-    SUBMENU_OPTION(&saving_menu_global, "Saving options", 0, 9),
+    SUBMENU_OPTION(&saving_menu_global, MSG[MSG_MAIN_MENU_SAVING], MSG_MAIN_MENU_HELP_SAVING, 9),
 
     SUBMENU_OPTION(&cheats_misc_menu, MSG[MSG_MAIN_MENU_CHEAT], MSG_MAIN_MENU_HELP_CHEAT, 10),
 
@@ -2541,7 +2556,7 @@ u32 menu(void)
     main_options[4].display_string  = MSG[MSG_MAIN_MENU_4];
     main_options[5].display_string  = MSG[MSG_MAIN_MENU_5];
     main_options[6].display_string  = MSG[MSG_MAIN_MENU_6];
-    // [7] = "Saving options" — hardcoded, skip
+    main_options[7].display_string  = MSG[MSG_MAIN_MENU_SAVING];
     main_options[8].display_string  = MSG[MSG_MAIN_MENU_CHEAT];
     main_options[9].display_string  = MSG[MSG_MAIN_MENU_OVERLAY];
     main_options[10].display_string = MSG[MSG_MAIN_MENU_7];
@@ -2561,7 +2576,7 @@ u32 menu(void)
     // Update display_string in video_options
     video_options[0].display_string  = MSG[MSG_OPTION_MENU_0];
     video_options[1].display_string  = MSG[MSG_OPTION_MENU_1];
-    // [2] = "Aspect Ratio: %s" — hardcoded, skip
+    video_options[2].display_string  = MSG[MSG_VIDEO_ASPECT];
     video_options[3].display_string  = MSG[MSG_OPTION_MENU_2];
     video_options[4].display_string  = MSG[MSG_OPTION_MENU_SHOW_FPS];
     video_options[5].display_string  = MSG[MSG_OPTION_MENU_COLOR_CORRECTION];
@@ -2570,16 +2585,17 @@ u32 menu(void)
     video_options[8].display_string  = MSG[MSG_VIDEO_SATURATION];
     video_options[9].display_string  = MSG[MSG_VIDEO_COLORTEMP];
     video_options[10].display_string = MSG[MSG_VIDEO_GRID];
-    video_options[11].display_string = MSG[MSG_VIDEO_COLOR_R];
-    video_options[12].display_string = MSG[MSG_VIDEO_COLOR_G];
-    video_options[13].display_string = MSG[MSG_VIDEO_COLOR_B];
-    video_options[14].display_string = MSG[MSG_OPTION_MENU_11];
+    video_options[11].display_string = MSG[MSG_VIDEO_FRAME_BLEND];
+    video_options[12].display_string = MSG[MSG_VIDEO_COLOR_R];
+    video_options[13].display_string = MSG[MSG_VIDEO_COLOR_G];
+    video_options[14].display_string = MSG[MSG_VIDEO_COLOR_B];
+    video_options[15].display_string = MSG[MSG_OPTION_MENU_11];
 
     // Update display_string in performance_options
     performance_options[0].display_string = MSG[MSG_OPTION_MENU_3];
     performance_options[1].display_string = MSG[MSG_OPTION_MENU_4];
     performance_options[2].display_string = MSG[MSG_OPTION_MENU_5];
-    // [3] = "Compatibility: %s" — hardcoded, skip
+    performance_options[3].display_string = MSG[MSG_OPTION_MENU_COMPATIBILITY];
     performance_options[4].display_string = MSG[MSG_OPTION_MENU_7];
     performance_options[5].display_string = MSG[MSG_OPTION_MENU_11];
 
@@ -2634,6 +2650,9 @@ u32 menu(void)
     // Update savestate_options load/back entries
     savestate_options[10].display_string = MSG[MSG_STATE_MENU_1];
     savestate_options[11].display_string = MSG[MSG_STATE_MENU_2];
+
+    update_saving_menu();
+    init_overlay_menu_late();
   }
 
   // choose_menu references main_menu — must be AFTER MAKE_MENU(main)
@@ -2641,7 +2660,9 @@ u32 menu(void)
   {
     if (new_menu == NULL)
       new_menu = &main_menu;
-    if (menu_stack_top < MENU_STACK_MAX)
+    if (new_menu == &main_menu)
+      menu_stack_top = 0;
+    else if ((new_menu != current_menu) && (menu_stack_top < MENU_STACK_MAX))
       menu_stack[menu_stack_top++] = current_menu;
     current_menu = new_menu;
     current_option = new_menu->options;
@@ -2759,7 +2780,7 @@ u32 menu(void)
         print_string(raw_help ? raw_help : "", 30, 258, COLOR_HELP_TEXT, BG_NO_FILL);
       }
     }
-    print_string(TOADGBA_VERSION, 434, 258, COLOR_HELP_TEXT, BG_NO_FILL);
+    print_string(TOADGBA_VERSION, PSP_SCREEN_WIDTH - 6 - (sizeof(TOADGBA_VERSION) - 1) * FONTWIDTH, 258, COLOR_HELP_TEXT, BG_NO_FILL);
 
     // PSP controller - hold
     if (get_pad_input(PSP_CTRL_HOLD) != 0)
@@ -2890,7 +2911,10 @@ u32 menu(void)
                   }
                   break;
                 case 13: // "Load Game"
-                  menu_load_file();
+                  if (current_menu == &cheats_misc_menu)
+                    menu_load_cheat_file();
+                  else
+                    menu_load_file();
                   break;
                 case 15: // "Reset Game"
                   menu_reset();
