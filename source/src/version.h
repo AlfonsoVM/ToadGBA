@@ -2,6 +2,6 @@
 #define VERSION_H
 
 // Shown in the menu. Increase it with every group of changes given to test.
-#define TOADGBA_VERSION "v1.1-b11"
+#define TOADGBA_VERSION "v1.1-b12"
 
 #endif /* VERSION_H */
