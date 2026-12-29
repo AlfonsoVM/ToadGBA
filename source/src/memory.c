@@ -3742,8 +3742,9 @@ s32 load_bios(char *name)
     FILE_READ(bios_file, bios.rom, 0x4000);
     FILE_CLOSE(bios_file);
 
-    // It may be the free BIOS as a file
-    bios_is_free = (memcmp(bios.rom, free_bios, 0x4000) == 0);
+    // It may be the free BIOS as a file, also without the fixes of ToadGBA: they do not
+    // change anything before the table of functions
+    bios_is_free = (memcmp(bios.rom, free_bios, 0x17C) == 0);
 
     return 0;
   }
