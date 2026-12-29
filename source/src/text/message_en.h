@@ -237,6 +237,7 @@
     [MSG_BROWSER_EMPTY] = "Nothing here",
     [MSG_BROWSER_SAVED] = "Saved game: yes",
     [MSG_BROWSER_NOT_SAVED] = "Saved game: no",
+    [MSG_NOTICE_CAPTURE] = "Screenshot saved",
     [MSG_NO_GAME] = "No game loaded",
     [MSG_DAYW_0] = "Sun",
     [MSG_DAYW_1] = "Mon",

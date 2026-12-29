@@ -1137,6 +1137,7 @@ static u32 menu_state_action;       // 0 = load, 1 = save
 static u32 menu_picture_preset;
 static u32 menu_picture_size;
 static u32 menu_preview_is_old;
+static const char *menu_notice;     // instead of the help, until the next button
 
 static u16 *current_screen = NULL;  // what the game was showing
 static u16 *source_screen  = NULL;  // the same without the color options
@@ -1698,6 +1699,8 @@ static void save_screen_capture(void)
 
   set_cpu_clock(PSP_CLOCK_222);
   scePowerUnlock(0);
+
+  menu_notice = MSG[MSG_NOTICE_CAPTURE];
 }
 
 static void run_state_action(u32 is_save)
@@ -1985,6 +1988,9 @@ static void draw_menu(MenuType *menu, u32 selected, u16 *image, const char *time
 
   option = &menu->options[selected];
 
+  if (menu_notice != NULL)
+    snprintf(title, sizeof(title), "%s", menu_notice);
+
   draw_menu_image(image);
 
   if (menu == &analog_menu)
@@ -2006,7 +2012,7 @@ static void draw_menu(MenuType *menu, u32 selected, u16 *image, const char *time
   }
   else
   {
-    draw_menu_info(title, MSG[option->help]);
+    draw_menu_info(title, (menu_notice != NULL) ? "" : MSG[option->help]);
   }
 
   if (option->value != NULL)
@@ -2065,6 +2071,7 @@ u32 menu(void)
   menu_return_value = 0;
   menu_has_no_game = 0;
   menu_state_action = 0;
+  menu_notice = NULL;
   menu_depth = 0;
   menu_just_opened = 1;
   menu_level[0].menu = &main_menu;
@@ -2108,6 +2115,7 @@ u32 menu(void)
     MenuType *menu = menu_level[menu_depth].menu;
     u32 *selected = &menu_level[menu_depth].option;
     MenuOptionType *option;
+    GUI_ACTION_TYPE action;
     u16 *image;
 
     if (option_language != menu_language)
@@ -2148,7 +2156,12 @@ u32 menu(void)
     __draw_volume_status(1);
     flip_screen(1);
 
-    switch (get_gui_input())
+    action = get_gui_input();
+
+    if (action != CURSOR_NONE)
+      menu_notice = NULL;
+
+    switch (action)
     {
       case CURSOR_DOWN:
         *selected = (*selected + 1) % menu->num_options;

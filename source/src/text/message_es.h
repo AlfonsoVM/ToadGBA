@@ -236,6 +236,7 @@
     [MSG_BROWSER_EMPTY] = "Aquí no hay nada",
     [MSG_BROWSER_SAVED] = "Partida guardada: sí",
     [MSG_BROWSER_NOT_SAVED] = "Partida guardada: no",
+    [MSG_NOTICE_CAPTURE] = "Captura guardada",
     [MSG_NO_GAME] = "Sin juego",
     [MSG_DAYW_0] = "dom",
     [MSG_DAYW_1] = "lun",
