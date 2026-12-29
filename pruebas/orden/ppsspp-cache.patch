@@ -1,0 +1,57 @@
+diff --git a/Core/MIPS/MIPSTables.cpp b/Core/MIPS/MIPSTables.cpp
+index f3f0779..f1f67ce 100644
+--- a/Core/MIPS/MIPSTables.cpp
++++ b/Core/MIPS/MIPSTables.cpp
+@@ -1261,6 +1261,44 @@ static inline bool StepIRBlock(IRBlockState &b, const MIPSState *mips, MIPSOpcod
+ 	return false;
+ }
+ 
++
++// --- Modelo de caches del Allegrex: 16 KB, 2 vias, lineas de 64 bytes, LRU ---
++#include <cstdlib>
++#include <cstdio>
++namespace cachesim {
++struct Cache { u32 tag[128][2]; u8 lru[128]; u8 dirty[128][2]; };
++static Cache I, D;
++// Totalmente asociativa (256 lineas) para codigo: sin choques de colocacion
++struct Full { u32 last; u16 slot[1<<20]; u32 line[257]; u16 nx[257], pv[257]; u32 n; };
++static Full *F;
++static u32 cRam=57, cVram=43, cWb=20, cI=57; static bool on=false, init=false, full=false;
++static const u32 N=(24<<20)>>6;
++static u32 *hI,*hD,*hN; static FILE*out; static FILE*tr; static u32 trl,trb[65536]; static int trn; static u64 trA,trB;
++static void dump(){ if(!out)return; for(u32 i=0;i<N;i++) if(hN[i]) fprintf(out,"%x %u %u %u\n",0x08800000+(i<<6),hN[i],hI[i],hD[i]); fclose(out); out=nullptr; }
++static void setup(){ init=true; const char*e=getenv("CACHESIM"); if(!e)return; on=true; hI=(u32*)calloc(N,4);hD=(u32*)calloc(N,4);hN=(u32*)calloc(N,4);
++ if(getenv("CS_FULL")){full=true;F=(Full*)calloc(1,sizeof(Full));}
++ if(getenv("CS_RAM"))cRam=cI=atoi(getenv("CS_RAM")); if(getenv("CS_VRAM"))cVram=atoi(getenv("CS_VRAM")); if(getenv("CS_WB"))cWb=atoi(getenv("CS_WB")); if(getenv("CS_I"))cI=atoi(getenv("CS_I"));
++ out=fopen(e,"w"); if(getenv("CT_F")){tr=fopen(getenv("CT_F"),"wb");trA=strtoull(getenv("CT_A"),0,10)*1000;trB=strtoull(getenv("CT_B"),0,10)*1000;} atexit(dump); }
++static bool faccess(u32 a){ u32 l=((a&0x1fffffff)>>6)&0xfffff; if(l==F->last)return true; F->last=l; u32 s=F->slot[l]; bool hit=s!=0;
++ if(hit){ if(F->nx[0]==s)return true; F->nx[F->pv[s]]=F->nx[s];F->pv[F->nx[s]]=F->pv[s]; }
++ else { if(F->n<256)s=++F->n; else { s=F->pv[0]; F->slot[F->line[s]]=0; F->pv[0]=F->pv[s];F->nx[F->pv[s]]=0; } F->line[s]=l;F->slot[l]=(u16)s; }
++ F->nx[s]=F->nx[0];F->pv[s]=0;F->pv[F->nx[0]]=(u16)s;F->nx[0]=(u16)s; return hit; }
++static bool access(Cache&c,u32 a,bool wr,bool&wb){ u32 l=(a&0x1fffffff)>>6,s=l&127; l|=0x80000000; wb=false;
++ for(int w=0;w<2;w++) if(c.tag[s][w]==l){c.lru[s]=w^1;c.dirty[s][w]|=wr;return true;}
++ int w=c.lru[s]; wb=c.dirty[s][w]; c.tag[s][w]=l;c.dirty[s][w]=wr;c.lru[s]=w^1; return false; }
++static inline int step(MIPSState*m,u32 pc,u32 op){
++ if(!init)setup(); if(!on)return 0; int c=0; bool wb=false; u32 h=((pc&0x1fffffff)-0x08800000)>>6; if(h>=N)h=N-1; hN[h]++;
++ if(!(full?faccess(pc):access(I,pc,false,wb))){c+=cI;hI[h]++;}
++ if(tr){ u32 q=(pc&0x1fffffff)>>5; if(q!=trl){trl=q; u64 t=CoreTiming::GetGlobalTimeUs(); if(t>=trA&&t<trB){trb[trn++]=q; if(trn==65536){fwrite(trb,4,trn,tr);trn=0;}} else if(t>=trB){fwrite(trb,4,trn,tr);fclose(tr);tr=nullptr;} } }
++ u32 o=op>>26; u32 a=m->r[(op>>21)&31]+(s16)op; bool ld=(o>=32&&o<=38)||o==49||o==50||o==54, st=(o>=40&&o<=43)||o==46||o==57||o==58||o==62;
++ if(o==50||o==54||o==58||o==62)a&=~3u;
++ if(o==47){ u32 f=(op>>16)&31,l=((a&0x1fffffff)>>6)|0x80000000,s=((a&0x1fffffff)>>6)&127; Cache&k=(f==8||f==4)?I:D;
++  if(f==24){access(D,a,true,wb);if(wb)c+=cWb;} else for(int w=0;w<2;w++)if(k.tag[s][w]==l){ if((f==26||f==27)&&k.dirty[s][w]){c+=cWb;k.dirty[s][w]=0;} if(f!=26){k.tag[s][w]=0;k.dirty[s][w]=0;} } return c; }
++ if(ld||st){ bool vram=(a&0x1f000000)==0x04000000, scr=(a&0x1fffc000)==0x00010000; if(scr)return c;
++  if(a&0x40000000){ if(ld)c+=vram?cVram/2:cRam/2; else c+=4; return c; }
++  if(!access(D,a,st,wb)){c+=vram?cVram:cRam;hD[h]++;if(wb)c+=cWb;} }
++ return c; }
++}
+ // This is the fast runloop for the interpreter.
+ // When making changes, always make sure it's in sync with the fallback loop, RunUntilDowncountZeroWithChecks, which is
+ // far less efficient but supports breakpoints of all kinds etc.
+@@ -1277,6 +1315,7 @@ static void RunUntilDowncountZeroFast(MIPSState *mips) {
+ 			const MIPSOpcode op = ReadExecutedOp(*mips->space, pc);
+ 
+ 			const bool wasInDelaySlot = mips->inDelaySlot;
++			mips->downcount -= cachesim::step(mips, pc, op.encoding);
+ 			const int cycles = ExecInstruction(mips, op);
+ 			if (cycles < 0) {
+ 				// Not a recognized instruction (invalid encoding, or an unimplemented kernel-mode only instruction
