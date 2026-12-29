@@ -12,10 +12,11 @@ import sys
 import tempfile
 
 ORIGEN = "5b5178cb8bc10c2a95546c9a72cd59575120d2a3034e900fc772c38c48fc2dd9"
-LUGAR = 0x3E00
+LUGAR = 0x3C00
 TABLA = 0x17C
-FUNCIONES = {0x06: "Div", 0x07: "DivArm", 0x0B: "CpuSet", 0x11: "LZWram", 0x12: "LZVram",
-             0x14: "RLWram", 0x15: "RLVram"}
+FUNCIONES = {0x01: "Reiniciar", 0x06: "Div", 0x07: "DivArm", 0x0B: "CpuSet", 0x0C: "CpuFast",
+             0x11: "LZWram", 0x12: "LZVram", 0x14: "RLWram", 0x15: "RLVram",
+             0x16: "Dif8Wram", 0x17: "Dif8Vram", 0x18: "Dif16"}
 
 entrada, salida = sys.argv[1:3]
 bios = bytearray(open(entrada, "rb").read())
