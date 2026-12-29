@@ -78,6 +78,13 @@ u32 ALIGN_DATA spsr[7];
 
 #define MIN_TAG (0x0001)
 
+#define WRITABLE_PC_HASH_SIZE (1024) /* Must be a power of 2 */
+#define writable_pc_hash_slot(pc) ((((pc) >> 1) ^ ((pc) >> 11)) & (WRITABLE_PC_HASH_SIZE - 1))
+#define writable_pc_hash_arm   writable_pc_hash[0]
+#define writable_pc_hash_thumb writable_pc_hash[1]
+
+#define ROM_LOOKUP_CACHE_SIZE (256) /* Must be a power of 2 */
+
 #define MAX_TAG_BIOS  ( 33528)
 #define MAX_TAG_EWRAM (0xFFFE)
 #define MAX_TAG_IWRAM (0x6000)
@@ -105,6 +112,7 @@ u32 ALIGN_DATA spsr[7];
 struct _ReuseHeader
 {
   struct _ReuseHeader *Next;
+  struct _ReuseHeader *NextSamePC; /* Next in writable_pc_hash */
   u32 PC;
   u32 GBACodeSize;
 };
@@ -168,6 +176,16 @@ size_t writable_cache_size = 0;
 /* These represent Metadata Areas. */
 u32 *rom_branch_hash[ROM_BRANCH_HASH_SIZE];
 ReuseHeader *writable_checksum_hash[WRITABLE_HASH_SIZE];
+
+/* The blocks of writable_checksum_hash, by address: [0] is ARM, [1] is Thumb. */
+static ReuseHeader *writable_pc_hash[2][WRITABLE_PC_HASH_SIZE];
+
+/* Last blocks found in rom_branch_hash. */
+static struct
+{
+  u32 pc;
+  u8 *block_address;
+} rom_lookup_cache[ROM_LOOKUP_CACHE_SIZE];
 
 u32 translation_recursion_level = 0;
 
@@ -2758,6 +2776,10 @@ static void thumb_flag_status(BlockDataThumbType *block_data, u16 opcode)
     case 0x0A: case 0x0B:                                                     \
     case 0x0C: case 0x0D:                                                     \
     {                                                                         \
+      u32 cache_slot = (pc >> 1) & (ROM_LOOKUP_CACHE_SIZE - 1);               \
+      if (rom_lookup_cache[cache_slot].pc == pc)                              \
+        return rom_lookup_cache[cache_slot].block_address;                    \
+                                                                              \
       u32 hash_target = ((pc * 2654435761U) >> 16) & (ROM_BRANCH_HASH_SIZE - 1); \
       u32 *block_ptr = rom_branch_hash[hash_target];                          \
       u32 **block_ptr_address = rom_branch_hash + hash_target;                \
@@ -2767,6 +2789,8 @@ static void thumb_flag_status(BlockDataThumbType *block_data, u16 opcode)
         if (block_ptr[0] == pc)                                               \
         {                                                                     \
           block_address = (u8 *)(block_ptr + 2) + block_prologue_size;        \
+          rom_lookup_cache[cache_slot].pc = pc;                               \
+          rom_lookup_cache[cache_slot].block_address = block_address;         \
           break;                                                              \
         }                                                                     \
         block_ptr_address = (u32 **)(block_ptr + 1);                          \
@@ -3342,6 +3366,52 @@ static inline void FlushCacheLine(void *CacheLine)
 #define thumb_fix_pc()                                                        \
   pc &= ~0x01;                                                                \
 
+/*
+ * Leaves the translator with the native code of a block that was translated
+ * before, whose GBA code goes from block_start_pc to block_end_pc.
+ */
+#define reuse_block(type)                                                     \
+  u8 *NativeCode = (u8 *)(Header + 1) + Header->GBACodeSize;                  \
+  if ((((u32)NativeCode) & (CODE_ALIGN_SIZE - 1)) != 0)                       \
+  {                                                                           \
+    NativeCode += CODE_ALIGN_SIZE - (((u32)NativeCode) & (CODE_ALIGN_SIZE - 1)); \
+  }                                                                           \
+                                                                              \
+  /* Adjust the Metadata Entries for the GBA Data Words that were             \
+   * just reused, as if they had been recompiled. */                          \
+  pc = block_end_pc;                                                          \
+  for (block_end_pc = block_start_pc;                                         \
+       block_end_pc < pc;                                                     \
+       block_end_pc += type##_instruction_width)                              \
+  {                                                                           \
+    smc_write_##type##_yes();                                                 \
+  }                                                                           \
+  unconditional_branch_write_##type##_yes();                                  \
+                                                                              \
+  update_metadata_area_end(pc);                                               \
+                                                                              \
+  return NativeCode;                                                          \
+
+static inline u32 same_code_arm(const u32 *code, const u32 *other, u32 size)
+{
+  for (; size != 0; size -= 4)
+  {
+    if (*code++ != *other++)
+      return 0;
+  }
+  return 1;
+}
+
+static inline u32 same_code_thumb(const u16 *code, const u16 *other, u32 size)
+{
+  for (; size != 0; size -= 2)
+  {
+    if (*code++ != *other++)
+      return 0;
+  }
+  return 1;
+}
+
 #define translate_block_builder(type)                                         \
 static u8 *translate_block_##type(u32 pc)                                     \
 {                                                                             \
@@ -3428,6 +3498,24 @@ static u8 *translate_block_##type(u32 pc)                                     \
    * for a translation gate to be placed at the end. */                       \
   if (translation_region == TRANSLATION_REGION_WRITABLE)                      \
   {                                                                           \
+    /* Games copy the same code to RAM again and again. Where a block ends only \
+     * depends on its address and its code, so if the memory still has the code \
+     * of a block translated at this address, there is no need to scan it. */ \
+    ReuseHeader **PCHeaderAddr = &writable_pc_hash_##type[writable_pc_hash_slot(block_start_pc)]; \
+    ReuseHeader *Known;                                                       \
+    for (Known = *PCHeaderAddr; Known != NULL; Known = Known->NextSamePC)     \
+    {                                                                         \
+      if (Known->PC == block_start_pc                                         \
+       && (block_start_pc & 0x7FFF) + Known->GBACodeSize <= 0x8000            \
+       && same_code_##type((void *)(pc_address_block + (block_start_pc & 0x7FFF)), \
+                           (void *)(Known + 1), Known->GBACodeSize))          \
+      {                                                                       \
+        ReuseHeader *Header = Known;                                          \
+        block_end_pc = block_start_pc + Header->GBACodeSize;                  \
+        reuse_block(type);                                                    \
+      }                                                                       \
+    }                                                                         \
+                                                                              \
     scan_block(type, yes);                                                    \
                                                                               \
     /* Is a block with this checksum available? */                            \
@@ -3443,26 +3531,7 @@ static u8 *translate_block_##type(u32 pc)                                     \
        && Header->GBACodeSize == (block_end_pc - block_start_pc)              \
        && memcmp(opcodes.type, Header + 1, Header->GBACodeSize) == 0)         \
       {                                                                       \
-        u8 *NativeCode = (u8 *)(Header + 1) + Header->GBACodeSize;            \
-        if ((((u32)NativeCode) & (CODE_ALIGN_SIZE - 1)) != 0)                 \
-        {                                                                     \
-          NativeCode += CODE_ALIGN_SIZE - (((u32)NativeCode) & (CODE_ALIGN_SIZE - 1)); \
-        }                                                                     \
-                                                                              \
-        /* Adjust the Metadata Entries for the GBA Data Words that were       \
-         * just reused, as if they had been recompiled. */                    \
-        pc = block_end_pc;                                                    \
-        for (block_end_pc = block_start_pc;                                   \
-             block_end_pc < pc;                                               \
-             block_end_pc += type##_instruction_width)                        \
-        {                                                                     \
-          smc_write_##type##_yes();                                           \
-        }                                                                     \
-        unconditional_branch_write_##type##_yes();                            \
-                                                                              \
-        update_metadata_area_end(pc);                                         \
-                                                                              \
-        return NativeCode;                                                    \
+        reuse_block(type);                                                    \
       }                                                                       \
                                                                               \
       HeaderAddr = &Header->Next;                                             \
@@ -3488,6 +3557,8 @@ static u8 *translate_block_##type(u32 pc)                                     \
                                                                               \
     Header->PC = block_start_pc;                                              \
     Header->Next = NULL;                                                      \
+    Header->NextSamePC = *PCHeaderAddr;                                       \
+    *PCHeaderAddr = Header;                                                   \
     Header->GBACodeSize = block_end_pc - block_start_pc;                      \
                                                                               \
     translation_ptr += sizeof(ReuseHeader);                                   \
@@ -3904,6 +3975,7 @@ void clear_metadata_area(METADATA_AREA_TYPE metadata_area, METADATA_CLEAR_REASON
       break;
     case METADATA_AREA_ROM:
       memset(rom_branch_hash, 0, sizeof(rom_branch_hash));
+      memset(rom_lookup_cache, 0, sizeof(rom_lookup_cache));
       break;
     case METADATA_AREA_BIOS:
       bios_block_tag_top = MIN_TAG;
@@ -3948,6 +4020,7 @@ void flush_translation_cache(TRANSLATION_REGION_TYPE translation_region, CACHE_F
     case TRANSLATION_REGION_WRITABLE:
       writable_next_code = writable_code_cache;
       memset(writable_checksum_hash, 0, sizeof(writable_checksum_hash));
+      memset(writable_pc_hash, 0, sizeof(writable_pc_hash));
       switch (flush_reason)
       {
         case FLUSH_REASON_INITIALIZING:
