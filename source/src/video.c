@@ -795,13 +795,74 @@ static void order_layers(u8 layer_flags);
   tile_4bpp_draw_##combine_op(0, shift,      28, alpha_op);                   \
 
 
+// Tiles without any transparent pixel are very common, and they do not need to check
+// every pixel. The color is taken directly from the palette of the tile: ins replaces
+// the bits of the address that select one of its 16 colors.
+
+#define tile_4bpp_is_opaque()                                                 \
+  (((current_pixels - 0x11111111) & ~current_pixels & 0x88888888) == 0)       \
+
+#define tile_4bpp_draw_opaque_pixel(index, shift)                             \
+  __asm__("ins %0, %1, 1, 4" : "+r" (color_ptr) : "r" (current_pixels >> shift)); \
+  dest_ptr[index] = *color_ptr;                                               \
+
+#define tile_4bpp_draw_opaque_noflip()                                        \
+  tile_4bpp_draw_opaque_pixel(0,  0);                                         \
+  tile_4bpp_draw_opaque_pixel(1,  4);                                         \
+  tile_4bpp_draw_opaque_pixel(2,  8);                                         \
+  tile_4bpp_draw_opaque_pixel(3, 12);                                         \
+  tile_4bpp_draw_opaque_pixel(4, 16);                                         \
+  tile_4bpp_draw_opaque_pixel(5, 20);                                         \
+  tile_4bpp_draw_opaque_pixel(6, 24);                                         \
+  tile_4bpp_draw_opaque_pixel(7, 28);                                         \
+
+#define tile_4bpp_draw_opaque_flip()                                          \
+  tile_4bpp_draw_opaque_pixel(7,  0);                                         \
+  tile_4bpp_draw_opaque_pixel(6,  4);                                         \
+  tile_4bpp_draw_opaque_pixel(5,  8);                                         \
+  tile_4bpp_draw_opaque_pixel(4, 12);                                         \
+  tile_4bpp_draw_opaque_pixel(3, 16);                                         \
+  tile_4bpp_draw_opaque_pixel(2, 20);                                         \
+  tile_4bpp_draw_opaque_pixel(1, 24);                                         \
+  tile_4bpp_draw_opaque_pixel(0, 28);                                         \
+
+#define tile_4bpp_draw_visible_normal(combine_op, flip_op)                    \
+  if (tile_4bpp_is_opaque())                                                  \
+  {                                                                           \
+    u16 *color_ptr = palette + current_palette;                               \
+    tile_4bpp_draw_opaque_##flip_op();                                        \
+  }                                                                           \
+  else                                                                        \
+  {                                                                           \
+    tile_4bpp_draw_eight_##flip_op(combine_op, normal);                       \
+  }                                                                           \
+
+#define tile_4bpp_draw_visible_alpha(combine_op, flip_op)                     \
+  tile_4bpp_draw_eight_##flip_op(combine_op, alpha)                           \
+
+#define tile_4bpp_draw_visible_color16(combine_op, flip_op)                   \
+  tile_4bpp_draw_eight_##flip_op(combine_op, color16)                         \
+
+#define tile_4bpp_draw_visible_color32(combine_op, flip_op)                   \
+  tile_4bpp_draw_eight_##flip_op(combine_op, color32)                         \
+
+#define tile_4bpp_draw_visible_direct(combine_op, flip_op)                    \
+  tile_4bpp_draw_eight_##flip_op(combine_op, direct)                          \
+
+#define tile_4bpp_draw_visible_alpha_obj(combine_op, flip_op)                 \
+  tile_4bpp_draw_eight_##flip_op(combine_op, alpha_obj)                       \
+
+#define tile_4bpp_draw_visible_partial_alpha(combine_op, flip_op)             \
+  tile_4bpp_draw_eight_##flip_op(combine_op, partial_alpha)                   \
+
+
 // Draws eight 4bpp pixels in base mode, checks if all are zero, if so draws
 // the appropriate background pixels.
 
 #define tile_4bpp_draw_eight_base(alpha_op, flip_op)                          \
   if (current_pixels != 0)                                                    \
   {                                                                           \
-    tile_4bpp_draw_eight_##flip_op(base, alpha_op);                           \
+    tile_4bpp_draw_visible_##alpha_op(base, flip_op);                         \
   }                                                                           \
   else                                                                        \
   {                                                                           \
@@ -815,7 +876,7 @@ static void order_layers(u8 layer_flags);
 #define tile_4bpp_draw_eight_transparent(alpha_op, flip_op)                   \
   if (current_pixels != 0)                                                    \
   {                                                                           \
-    tile_4bpp_draw_eight_##flip_op(transparent, alpha_op);                    \
+    tile_4bpp_draw_visible_##alpha_op(transparent, flip_op);                  \
   }                                                                           \
 
 
