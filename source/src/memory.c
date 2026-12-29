@@ -329,6 +329,8 @@ u32 eeprom_counter = 0;
 u8 ALIGN_DATA eeprom_buffer[8];
 static u32 eeprom_in_use = 0;
 static u32 backup_is_nes_classic = 0;
+static u32 flash_commands_seen = 0;
+static u32 flash_is_sram = 0;
 
 
 // SIO
@@ -2208,6 +2210,44 @@ u32 read_backup(u32 address)
   return value & 0xFF;
 }
 
+// Flash ROMs only take data after a command. If a game writes without having ever sent
+// one, it is patched to save in the SRAM of a flash cartridge.
+
+static u32 check_flash_patch(u32 address, u32 value)
+{
+  if ((flash_is_sram == 0) && (flash_commands_seen == 0))
+  {
+    if ((flash_command_position == 0) && (flash_mode == FLASH_BASE_MODE))
+    {
+      // 0xF0 ends any command
+      if (((address != 0x5555) || (value != 0xAA)) && (value != 0xF0))
+        flash_is_sram = 1;
+    }
+    else
+    {
+      // It is a real command, or it comes from a savestate in the middle of one
+      flash_commands_seen = 1;
+    }
+  }
+
+  return flash_is_sram;
+}
+
+// Those with 128 KB choose the bank with bit 11 of what they write to 0x9000000, after
+// writing 0x8000
+
+void write_sram_bank(u32 address, u32 value)
+{
+  value &= 0xFFFF;
+
+  if ((address == 0x9000000) && (backup_type == BACKUP_FLASH) &&
+      (flash_size == FLASH_SIZE_128KB) && (flash_commands_seen == 0) && (value != 0x8000))
+  {
+    flash_is_sram = 1;
+    flash_bank = (value >> 11) & 0x01;
+  }
+}
+
 CPU_ALERT_TYPE write_backup(u32 address, u32 value)
 {
   address &= 0xFFFF;
@@ -2231,6 +2271,14 @@ CPU_ALERT_TYPE write_backup(u32 address, u32 value)
   if (backup_type == BACKUP_NONE)
   {
     backup_type = BACKUP_SRAM;
+  }
+
+  if ((backup_type == BACKUP_FLASH) && (check_flash_patch(address, value) != 0))
+  {
+    backup_update = WRITE_BACKUP_DELAY;
+    gamepak_backup[(flash_bank << 16) + address] = value;
+
+    return CPU_ALERT_NONE;
   }
 
   // gamepak SRAM or Flash ROM
@@ -3081,6 +3129,8 @@ static void load_backup_id(void)
   backup_type = BACKUP_NONE;
   eeprom_in_use = 0;
   backup_is_nes_classic = (gamepak_rom[0xAC] == 'F');
+  flash_commands_seen = 0;
+  flash_is_sram = 0;
 
   sram_size   = SRAM_SIZE_32KB;
   flash_size  = FLASH_SIZE_64KB;
