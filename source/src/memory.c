@@ -3736,6 +3736,82 @@ s32 load_bios(char *name)
   sound_##type##_savestate(savestate_file);                                   \
   video_##type##_savestate(savestate_file);                                   \
 
+// Games are usually waiting inside the BIOS (Halt, IntrWait or VBlankIntrWait) when the
+// state is saved, and that code is not in the same place in the original BIOS and in the
+// free one. If the state comes from the other BIOS, leave the BIOS function as if it had
+// not been called yet, so the game calls the current one.
+//
+// Both BIOS enter a function the same way. They push SPSR, R11, R12 and LR (the address
+// after the SWI) in the supervisor stack, push R2 and LR in the user stack, and call the
+// function with this return address, that starts with pop {r2, lr}.
+
+#define BIOS_RETURN_ORIGINAL 0x170
+#define BIOS_RETURN_FREE     0x158
+#define BIOS_RETURN_OPCODE   0xE8BD4004
+
+static u32 *state_stack(u32 address, u32 words)
+{
+  u32 size = words * 4;
+
+  if ((address & 0x03) != 0)
+    return NULL;
+
+  if (((address >> 24) == 0x03) && ((address & 0x7FFF) + size <= 0x8000))
+    return (u32 *)(iwram + (address & 0x7FFF));
+
+  if (((address >> 24) == 0x02) && ((address & 0x3FFFF) + size <= 0x40000))
+    return (u32 *)(ewram + (address & 0x3FFFF));
+
+  return NULL;
+}
+
+static u32 is_bios_return(u32 address)
+{
+  return (address == BIOS_RETURN_ORIGINAL) || (address == BIOS_RETURN_FREE);
+}
+
+static void adapt_state_to_bios(void)
+{
+  u32 user_sp = reg[REG_SP];
+  u32 *user_stack = state_stack(user_sp, 4);
+  u32 *supervisor_stack = state_stack(reg_mode[MODE_SUPERVISOR][5], 4);
+  u32 bios_return = reg[REG_LR];
+  u32 is_wait = 0;
+
+  if ((reg[REG_PC] >= 0x4000) || (reg[CPU_MODE] != MODE_USER) ||
+      (reg[CPU_HALT_STATE] == CPU_ACTIVE) || (user_stack == NULL) || (supervisor_stack == NULL))
+    return;
+
+  // IntrWait and VBlankIntrWait push R4 and the return address before waiting
+  if (is_bios_return(bios_return) == 0)
+  {
+    bios_return = user_stack[1];
+    is_wait = 1;
+  }
+
+  if ((is_bios_return(bios_return) == 0) || (ADDRESS32(bios.rom, bios_return) == BIOS_RETURN_OPCODE))
+    return;
+
+  if (is_wait != 0)
+  {
+    reg[4] = user_stack[0];
+    user_stack += 2;
+    user_sp += 8;
+  }
+
+  reg[2] = user_stack[0];
+  reg[REG_LR] = user_stack[1];
+  reg[REG_SP] = user_sp + 8;
+
+  reg[REG_CPSR] = supervisor_stack[0];
+  reg[11] = supervisor_stack[1];
+  reg[12] = supervisor_stack[2];
+  reg[REG_PC] = supervisor_stack[3] - (((reg[REG_CPSR] & 0x20) != 0) ? 2 : 4);
+  reg_mode[MODE_SUPERVISOR][5] += 16;
+
+  reg[CPU_HALT_STATE] = CPU_ACTIVE;
+}
+
 void load_state(char *savestate_filename)
 {
   SceUID savestate_file;
@@ -3781,6 +3857,8 @@ void load_state(char *savestate_filename)
 
     SAVESTATE_BLOCK(read);
     FILE_CLOSE(savestate_file);
+
+    adapt_state_to_bios();
 
     clear_metadata_area(METADATA_AREA_EWRAM, CLEAR_REASON_LOADING_STATE);
     clear_metadata_area(METADATA_AREA_IWRAM, CLEAR_REASON_LOADING_STATE);
