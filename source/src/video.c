@@ -3119,6 +3119,10 @@ static u32 render_layers_direct_blend(u16 *scanline, u32 start, u32 end, u32 ena
   s32 blend_pos = -1;
   u32 below_is_b = bldcnt & 0x2000;
   u32 is_empty = 1;
+  // The lowest layer only has the backdrop below it. If that is not target B, or adds
+  // nothing because it is black, the layer keeps its colors even if it is target A.
+  u32 is_lowest = ((below_is_b == 0) ||
+   (((palette_ram[0] & 0x7FFF) == 0) && ((pIO_REG(REG_BLDALPHA) & 0x1F) >= 16)));
   u32 layer_order_pos;
   u8 current_layer;
 
@@ -3130,7 +3134,7 @@ static u32 render_layers_direct_blend(u16 *scanline, u32 start, u32 end, u32 ena
     if ((enable_flags & layer_bit) == 0)
       continue;
 
-    if ((bldcnt & layer_bit) != 0)
+    if (((bldcnt & layer_bit) != 0) && ((is_lowest == 0) || (layer_bit == 0x10)))
     {
       if ((blend_pos >= 0) || (layer_bit == 0x10) || (below_is_b == 0))
         return 0;
@@ -3141,6 +3145,8 @@ static u32 render_layers_direct_blend(u16 *scanline, u32 start, u32 end, u32 ena
     {
       below_is_b = 0;
     }
+
+    is_lowest = 0;
   }
 
   for (layer_order_pos = 0; layer_order_pos < layer_count; layer_order_pos++)
