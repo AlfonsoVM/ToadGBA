@@ -107,6 +107,8 @@ void clear_texture(u16 color);
 
 void blit_to_screen(u16 *src, u16 w, u16 h, u16 dest_x, u16 dest_y);
 u16 *copy_screen(void);
+u16 *copy_screen_without_color_options(const u16 *screen);
+void draw_screen_with_options(const u16 *screen, u16 *preview);
 
 extern int overlay_needs_update;
 extern int overlay_loaded;

@@ -21,11 +21,11 @@ EXTRA_TARGETS = EBOOT.PBP
 
 COMMON_FILE = \
  common.h \
- cpu.h cpu_common.h memory.h video.h input.h sound.h main.h message.h mh_print.h gui.h zip.h png.h \
+ cpu.h cpu_common.h memory.h video.h input.h sound.h main.h message.h mh_print.h gui.h menu_draw.h zip.h png.h \
  ku_bridge.h exception.h ch_print.h
 
 MAINOBJS = \
- cpu.o memory.o video.o input.o sound.o main.o message.o mh_print.o gui.o zip.o png.o \
+ cpu.o memory.o video.o input.o sound.o main.o message.o mh_print.o gui.o menu_draw.o zip.o png.o \
  mips_stub.o volatile_mem.o free_bios.o \
  ku_bridge.o exception.o cheats.o ch_print.o gba_cc_lut.o
 

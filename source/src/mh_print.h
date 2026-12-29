@@ -28,3 +28,7 @@
 
 void mh_print(const char *str, u16 x, u16 y, u16 col, s16 bg_col, u16 *base_vram, u16 bufferwidth);
 
+// Width of a text and of its first character in columns of FONTWIDTH, and bytes of the character
+u32 print_width(const char *str);
+u32 print_char_columns(const char *str);
+u32 print_char_bytes(const char *str);

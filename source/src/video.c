@@ -5165,6 +5165,86 @@ static void generate_display_list_stretch(void)
 }
 
 
+// The color options, for the menu. The lines of the game do this on their own.
+
+static u16 apply_color_options(u32 color)
+{
+  if (lut_is_identity || !(lut_is_separable || combined_lut))
+    return color;
+
+  if (lut_is_separable)
+    return ((u32)chan_lut_r[(color >> 10) & 0x1F] << 10) | ((u32)chan_lut_g[(color >> 5) & 0x1F] << 5) | (u32)chan_lut_b[color & 0x1F];
+
+  return combined_lut[color & 0x7FFF];
+}
+
+// A copy of a screen without the color options that it was drawn with: colors that give
+// the same ones with these options. NULL if there is not enough memory.
+
+u16 *copy_screen_without_color_options(const u16 *screen)
+{
+  u16 *original = (u16 *)malloc(32768 * sizeof(u16));
+  u16 *copy = (u16 *)malloc(GBA_SCREEN_SIZE);
+  s32 i;
+
+  if ((original == NULL) || (copy == NULL))
+  {
+    free(original);
+    free(copy);
+    return NULL;
+  }
+
+  for (i = 0; i < 32768; i++)
+    original[i] = i;
+
+  for (i = 32767; i >= 0; i--)
+    original[apply_color_options(i) & 0x7FFF] = i;
+
+  for (i = 0; i < (GBA_SCREEN_WIDTH * GBA_SCREEN_HEIGHT); i++)
+    copy[i] = original[screen[i] & 0x7FFF];
+
+  free(original);
+  return copy;
+}
+
+// Draw a screen as the game would do it with the options of now. Without a preview it
+// stays in the draw buffer. With it, the center goes there, pixel by pixel.
+
+void draw_screen_with_options(const u16 *screen, u16 *preview)
+{
+  const u32 filter = (option_screen_filter >= FILTER_SHARP_BILINEAR) ? GU_LINEAR : option_screen_filter;
+  u32 x, y;
+
+  finish_screen();
+
+  for (y = 0; y < GBA_SCREEN_HEIGHT; y++)
+  {
+    for (x = 0; x < GBA_SCREEN_WIDTH; x++)
+      screen_texture[(y * GBA_LINE_SIZE) + x] = apply_color_options(*screen++);
+  }
+
+  set_gba_resolution();
+
+  sceGuStart(GU_DIRECT, display_list);
+  sceGuTexFilter(filter, filter);
+  sceGuFinish();
+  sceGuSync(0, GU_SYNC_FINISH);
+
+  update_screen();
+  finish_screen();
+
+  if (preview == NULL)
+    return;
+
+  for (y = 0; y < GBA_SCREEN_HEIGHT; y++)
+  {
+    memcpy(preview, psp_vram_addr(draw_frame, (PSP_SCREEN_WIDTH - GBA_SCREEN_WIDTH) / 2, y + ((PSP_SCREEN_HEIGHT - GBA_SCREEN_HEIGHT) / 2)),
+     GBA_SCREEN_WIDTH * sizeof(u16));
+    preview += GBA_SCREEN_WIDTH;
+  }
+}
+
+
 #define NORMAL_BLEND(c0, c1) ((c0 & c1) + (((c0 ^ c1) & 0x7bde) >> 1))
 
 static void bitbilt_sw(void)
