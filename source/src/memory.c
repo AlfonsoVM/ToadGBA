@@ -191,6 +191,7 @@ SceUID gamepak_file_large = -1;
 
 // If OAM is written to:
 u32 oam_update = 1;
+u32 palette_update = 1; // set to non-zero by every write to palette_ram
 
 
 // RTC
@@ -1096,6 +1097,7 @@ static CPU_ALERT_TYPE write32_io_registers(u32 address, u32 value)
 static CPU_ALERT_TYPE write8_palette_ram(u32 address, u32 value)
 {
   ADDRESS16(palette_ram, address & 0x3Fe) = value | (value << 8);
+  palette_update = 1;
 
   return CPU_ALERT_NONE;
 }
@@ -1103,6 +1105,7 @@ static CPU_ALERT_TYPE write8_palette_ram(u32 address, u32 value)
 static CPU_ALERT_TYPE write16_palette_ram(u32 address, u32 value)
 {
   ADDRESS16(palette_ram, address & 0x3Fe) = value;
+  palette_update = 1;
 
   return CPU_ALERT_NONE;
 }
@@ -1110,6 +1113,7 @@ static CPU_ALERT_TYPE write16_palette_ram(u32 address, u32 value)
 static CPU_ALERT_TYPE write32_palette_ram(u32 address, u32 value)
 {
   ADDRESS32(palette_ram, address & 0x3FC) = value;
+  palette_update = 1;
 
   return CPU_ALERT_NONE;
 }
@@ -2925,6 +2929,7 @@ void init_memory(void)
   memset(io_registers, 0, sizeof(io_registers));
   memset(oam_ram,      0, sizeof(oam_ram));
   memset(palette_ram,  0, sizeof(palette_ram));
+  palette_update = 1;
 
   io_registers[REG_DISPCNT]   = 0x0080;
   io_registers[REG_DISPSTAT]  = 0x0000;
@@ -3774,6 +3779,7 @@ void load_state(char *savestate_filename)
     clear_metadata_area(METADATA_AREA_VRAM,  CLEAR_REASON_LOADING_STATE);
 
     oam_update = 1;
+    palette_update = 1;
     gbc_sound_update = 1;
     reg[CHANGED_PC_STATUS] = 1;
   }

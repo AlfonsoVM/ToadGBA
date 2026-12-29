@@ -373,11 +373,9 @@ static void order_layers(u8 layer_flags);
 // are the same as in blend_saturate_pixel.
 
 #define tile_expand_transparent_direct(index)                                 \
-  pixel_top = palette[current_pixel];                                         \
   pixel_bottom = dest_ptr[index];                                             \
-  pixel_top = (pixel_top | (pixel_top << 16)) & 0x03E07C1F;                   \
   pixel_bottom = (pixel_bottom | (pixel_bottom << 16)) & 0x03E07C1F;          \
-  pixel_top = ((pixel_top * blend_a) + (pixel_bottom * blend_b)) >> 4;        \
+  pixel_top = (blend_palette[current_pixel] + (pixel_bottom * blend_b)) >> 4; \
   if ((pixel_top & 0x04008020) != 0)                                          \
   {                                                                           \
     if ((pixel_top & 0x04000000) != 0)                                        \
@@ -1174,13 +1172,36 @@ static void order_layers(u8 layer_flags);
 #define render_scanline_extra_variables_transparent_color32(bg_type)          \
   render_scanline_extra_variables_transparent_color()                         \
 
+// Colors of the BG palette, expanded and multiplied by the weight of the target A.
+// Only calculated again if the palette or the weight changes.
+
+static u32 ALIGN_DATA blend_palette[256];
+
+static void update_blend_palette(u32 blend_a)
+{
+  static u32 last_blend_a = ~0u;
+  u32 i;
+
+  if ((palette_update == 0) && (blend_a == last_blend_a))
+    return;
+
+  for (i = 0; i < 256; i++)
+  {
+    u32 color = palette_ram[i];
+    blend_palette[i] = ((color | (color << 16)) & 0x03E07C1F) * blend_a;
+  }
+
+  palette_update = 0;
+  last_blend_a = blend_a;
+}
+
 #define render_scanline_extra_variables_transparent_direct(bg_type)           \
-  u16 *palette = palette_ram;                                                 \
   u32 pixel_top, pixel_bottom;                                                \
   u32 blend_a = pIO_REG(REG_BLDALPHA) & 0x1F;                                 \
   u32 blend_b = (pIO_REG(REG_BLDALPHA) >> 8) & 0x1F;                          \
   blend_a = LIMIT_MAX(blend_a, 16);                                           \
   blend_b = LIMIT_MAX(blend_b, 16);                                           \
+  update_blend_palette(blend_a);                                              \
 
 
 // Build text scanline rendering functions.

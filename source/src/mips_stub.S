@@ -2660,6 +2660,8 @@ execute_store_io_u8:
 
 execute_store_palette_u8:
   translate_region 5, patch_store_u8, palette_ram, 0x3FE
+  lui $1, %hi(palette_update)     # tell video.c that the palette changed
+  sw $1, %lo(palette_update)($1)  # cheap, but the address is non-zero
   store_u8_double palette_ram, -1
 
 execute_store_vram_u8:
@@ -2773,6 +2775,8 @@ execute_store_io_u16:
 
 execute_store_palette_u16:
   translate_region 5, patch_store_u16, palette_ram, 0x3FE
+  lui $1, %hi(palette_update)     # tell video.c that the palette changed
+  sw $1, %lo(palette_update)($1)  # cheap, but the address is non-zero
   store_u16 palette_ram, -1
 
 execute_store_vram_u16:
@@ -2870,6 +2874,8 @@ execute_store_io_u32:
 
 execute_store_palette_u32:
   translate_region 5, patch_store_u32, palette_ram, 0x3FC
+  lui $1, %hi(palette_update)     # tell video.c that the palette changed
+  sw $1, %lo(palette_update)($1)  # cheap, but the address is non-zero
   store_u32 palette_ram, -2
 
 execute_store_vram_u32:
@@ -2972,6 +2978,8 @@ execute_store_io_u32a:
 
 execute_store_palette_u32a:
   translate_region 5, patch_store_u32a, palette_ram, 0x3FC
+  lui $1, %hi(palette_update)     # tell video.c that the palette changed
+  sw $1, %lo(palette_update)($1)  # cheap, but the address is non-zero
   store_u32a palette_ram, -2
 
 execute_store_vram_u32a:
