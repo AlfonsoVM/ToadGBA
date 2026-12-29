@@ -1279,6 +1279,11 @@ static void order_layers(u8 layer_flags);
 
 static u32 ALIGN_DATA blend_palette[256];
 
+typedef u32 __attribute__((may_alias)) PixelPair;
+
+// Not zero if any color, also of the OBJs, has the bit that the screen does not use
+static u32 palette_high_bits;
+
 static void update_blend_palette(u32 blend_a, u32 is_add)
 {
   static u32 last_blend_a = ~0u;
@@ -1288,13 +1293,20 @@ static void update_blend_palette(u32 blend_a, u32 is_add)
   if ((palette_update == 0) && (blend_a == last_blend_a) && (is_add == last_is_add))
     return;
 
+  palette_high_bits = 0;
+
+  for (i = 256; i < 512; i += 2)
+    palette_high_bits |= *(PixelPair *)(palette_ram + i);
+
   for (i = 0; i < 256; i++)
   {
     u32 color = palette_ram[i];
+    palette_high_bits |= color;
     color = ((color | (color << 16)) & 0x03E07C1F) * blend_a;
     blend_palette[i] = (is_add != 0) ? ((color >> 4) & 0x03E07C1F) : color;
   }
 
+  palette_high_bits &= 0x80008000;
   palette_update = 0;
   last_blend_a = blend_a;
   last_is_add = is_add;
@@ -3109,10 +3121,70 @@ static void expand_brighten_partial_alpha(u32 *screen_src_ptr, u16 *screen_dest_
   }                                                                           \
 }                                                                             \
 
+// The lowest layer can be target A too, over a black backdrop: it is just darker where
+// nothing is drawn over it. As that is only known at the end, its pixels are marked with
+// the bit that colors do not use, and darkened when the rest of the layers are drawn.
+
+static void __attribute__((noinline)) mark_lowest_layer(u16 *scanline, u32 start, u32 end)
+{
+  for ( ; ((start & 1) != 0) && (start < end); start++)
+    scanline[start] |= 0x8000;
+
+  for ( ; (start + 1) < end; start += 2)
+    *(PixelPair *)(scanline + start) |= 0x80008000;
+
+  if (start < end)
+    scanline[start] |= 0x8000;
+}
+
+static inline u32 darken_pixels(u32 pixels, u32 marked, u32 blend_a)
+{
+  // Two pixels at once, with three of their six colors in each multiplication
+  u32 dark = (((pixels & 0x03E07C1F) * blend_a) >> 4) & 0x03E07C1F;
+  dark |= (((((pixels >> 5) & 0x03E0F81F) * blend_a) >> 4) & 0x03E0F81F) << 5;
+
+  if (marked == 0x80008000)
+    return dark;
+
+  marked = (marked - (marked >> 15)) | marked;
+  return (dark & marked) | (pixels & ~marked);
+}
+
+static void __attribute__((noinline)) darken_lowest_layer(u16 *scanline, u32 start, u32 end, u32 blend_a)
+{
+  PixelPair *pair, *pair_end;
+  u32 pixels, marked;
+
+  if (((start & 1) != 0) && (start < end))
+  {
+    pixels = scanline[start];
+    scanline[start] = darken_pixels(pixels, pixels & 0x8000, blend_a);
+    start++;
+  }
+
+  if (((end & 1) != 0) && (start < end))
+  {
+    end--;
+    pixels = scanline[end];
+    scanline[end] = darken_pixels(pixels, pixels & 0x8000, blend_a);
+  }
+
+  pair_end = (PixelPair *)(scanline + end);
+
+  for (pair = (PixelPair *)(scanline + start); pair < pair_end; pair++)
+  {
+    pixels = *pair;
+    marked = pixels & 0x80008000;
+
+    if (marked != 0)
+      *pair = darken_pixels(pixels, marked, blend_a);
+  }
+}
+
 // Alpha blend a scanline without keeping what is below each pixel: draw the final
 // colors, and blend the target A over them. This is only right if there is just one
-// BG as target A, no OBJ involved, and all that is below it is target B. Otherwise
-// draw nothing and return 0.
+// BG as target A (or another one as the lowest layer), no OBJ involved, and all that is
+// below it is target B. Otherwise draw nothing and return 0.
 
 static u32 render_layers_direct_blend(u16 *scanline, u32 start, u32 end, u32 enable_flags, u16 dispcnt, u16 bldcnt, TileLayerRenderStruct *layer_renderers)
 {
@@ -3121,8 +3193,11 @@ static u32 render_layers_direct_blend(u16 *scanline, u32 start, u32 end, u32 ena
   u32 is_empty = 1;
   // The lowest layer only has the backdrop below it. If that is not target B, or adds
   // nothing because it is black, the layer keeps its colors even if it is target A.
-  u32 is_lowest = ((below_is_b == 0) ||
-   (((palette_ram[0] & 0x7FFF) == 0) && ((pIO_REG(REG_BLDALPHA) & 0x1F) >= 16)));
+  u32 blend_a = pIO_REG(REG_BLDALPHA) & 0x1F;
+  u32 is_black = ((palette_ram[0] & 0x7FFF) == 0);
+  u32 is_lowest = 1;
+  u32 is_dark_possible = 0;
+  u32 lowest_is_dark = 0;
   u32 layer_order_pos;
   u8 current_layer;
 
@@ -3134,12 +3209,31 @@ static u32 render_layers_direct_blend(u16 *scanline, u32 start, u32 end, u32 ena
     if ((enable_flags & layer_bit) == 0)
       continue;
 
-    if (((bldcnt & layer_bit) != 0) && ((is_lowest == 0) || (layer_bit == 0x10)))
+    if (((bldcnt & layer_bit) != 0) && ((is_lowest == 0) || (layer_bit == 0x10) ||
+        ((below_is_b != 0) && ((is_black == 0) || (blend_a < 16)))))
     {
-      if ((blend_pos >= 0) || (layer_bit == 0x10) || (below_is_b == 0))
+      if ((layer_bit == 0x10) || (below_is_b == 0))
         return 0;
 
+      if (blend_pos >= 0)
+      {
+        // Two of them, only if the first one is the lowest layer
+        if ((lowest_is_dark != 0) || (is_dark_possible == 0))
+          return 0;
+
+        update_blend_palette(blend_a, (pIO_REG(REG_BLDALPHA) & 0x1F00) >= 0x1000);
+
+        if (palette_high_bits != 0)
+          return 0;
+
+        lowest_is_dark = 1;
+      }
+
       blend_pos = layer_order_pos;
+      is_dark_possible = is_lowest & is_black;
+
+      if ((bldcnt & (layer_bit << 8)) == 0)
+        below_is_b = 0;
     }
     else if ((bldcnt & (layer_bit << 8)) == 0)
     {
@@ -3178,6 +3272,9 @@ static u32 render_layers_direct_blend(u16 *scanline, u32 start, u32 end, u32 ena
     {
       layer_renderers[current_layer].normal_render_base(current_layer, start, end, scanline);
       is_empty = 0;
+
+      if (lowest_is_dark != 0)
+        mark_lowest_layer(scanline, start, end);
     }
     else
     {
@@ -3189,6 +3286,9 @@ static u32 render_layers_direct_blend(u16 *scanline, u32 start, u32 end, u32 ena
   {
     fill_line_bg(normal, scanline, start, end);
   }
+
+  if (lowest_is_dark != 0)
+    darken_lowest_layer(scanline, start, end, blend_a);
 
   return 1;
 }
