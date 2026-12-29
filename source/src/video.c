@@ -4483,7 +4483,9 @@ static void draw_gba_texture(u16 *texture)
 
 // Look for games that alternate two images: points of the screen that have one color
 // in the odd frames and another one in the even frames, for the last four frames.
-// Moving things change every time, and still ones never do.
+// Moving things change every time, and still ones never do. The exception are the
+// dithered backgrounds, that can look the same again after two frames of scroll: the
+// frames where a text BG is moving are not taken as flicker.
 
 #define FLICKER_COLUMNS    16
 #define FLICKER_ROWS       20
@@ -4493,13 +4495,38 @@ static void draw_gba_texture(u16 *texture)
 
 static u8 flicker_found = 0;
 
+// The scroll of the text BGs in use.
+
+static u32 text_scroll_checksum(void)
+{
+  static const u8 text_layers[8] = { 0x0F, 0x03, 0, 0, 0, 0, 0, 0 };
+  u16 dispcnt = pIO_REG(REG_DISPCNT);
+  u32 layers = (dispcnt >> 8) & text_layers[dispcnt & 0x07];
+  u32 checksum = layers;
+  u32 i;
+
+  for (i = 0; i < 4; i++)
+  {
+    if (((layers >> i) & 1) != 0)
+    {
+      checksum = (checksum * 0x01000193) ^ pIO_REG(REG_BG0HOFS + (i << 1));
+      checksum = (checksum * 0x01000193) ^ pIO_REG(REG_BG0VOFS + (i << 1));
+    }
+  }
+
+  return checksum;
+}
+
 static void detect_flicker(void)
 {
   static u16 points[FLICKER_FRAMES][FLICKER_POINTS];
   static u32 points_frame[FLICKER_FRAMES];
+  static u32 points_scroll[FLICKER_FRAMES];
   static u32 flicker_count = 0, calm_count = 0;
   u16 *current, *before[3];
   u32 before_count = 0;
+  u32 scroll = text_scroll_checksum();
+  u32 is_scrolling = 0;
   u32 x, y, i, count = 0;
 
   // Find the last three frames drawn of alternate kinds: other, same, other
@@ -4508,11 +4535,18 @@ static void detect_flicker(void)
     u32 frame = emulated_frame - i;
 
     if ((points_frame[frame % FLICKER_FRAMES] == frame) && ((i & 1) != (before_count & 1)))
+    {
+      // The last frame of this kind should have the same scroll
+      if ((before_count == 1) && (points_scroll[frame % FLICKER_FRAMES] != scroll))
+        is_scrolling = 1;
+
       before[before_count++] = points[frame % FLICKER_FRAMES];
+    }
   }
 
   current = points[emulated_frame % FLICKER_FRAMES];
   points_frame[emulated_frame % FLICKER_FRAMES] = emulated_frame;
+  points_scroll[emulated_frame % FLICKER_FRAMES] = scroll;
 
   for (y = 0, i = 0; y < FLICKER_ROWS; y++)
   {
@@ -4534,6 +4568,9 @@ static void detect_flicker(void)
 
   if (count >= FLICKER_MIN_POINTS)
   {
+    if (is_scrolling != 0)
+      return;
+
     calm_count = 0;
     if (++flicker_count >= 4)
       flicker_found = 1;
