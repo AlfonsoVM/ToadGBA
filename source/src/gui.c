@@ -19,6 +19,7 @@
  */
 
 #include "common.h"
+#include "version.h"
 #include <pspiofilemgr.h>
 
 #define GPSP_CONFIG_FILENAME  "toadgba.cfg"
@@ -2758,7 +2759,7 @@ u32 menu(void)
         print_string(raw_help ? raw_help : "", 30, 258, COLOR_HELP_TEXT, BG_NO_FILL);
       }
     }
-    print_string("ToadGBA", 434, 258, COLOR_HELP_TEXT, BG_NO_FILL);
+    print_string(TOADGBA_VERSION, 434, 258, COLOR_HELP_TEXT, BG_NO_FILL);
 
     // PSP controller - hold
     if (get_pad_input(PSP_CTRL_HOLD) != 0)
