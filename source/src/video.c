@@ -71,7 +71,7 @@ s32 ALIGN_DATA affine_reference_x[2];
 s32 ALIGN_DATA affine_reference_y[2];
 
 // The renderers use the state that the line had when it ended, not the current one.
-#define LINE_REGISTERS (REG_BLDY + 1)
+#define LINE_REGISTERS (REG_BLDY + 2)
 
 static u16 ALIGN_DATA line_registers[LINE_REGISTERS];
 static s32 line_affine_x[2];
@@ -3965,27 +3965,46 @@ static void render_scanline(void)
 // cache 160 times per frame. The pending lines have to be drawn before anything changes
 // the VRAM, the palette or the OAM (see draw_pending_lines in mips_stub.S and
 // dma_transfer), and when the screen ends.
+//
+// Most of the registers are usually the same in the whole screen, so they are only
+// stored when one of them changes. DISPSTAT and VCOUNT, in the same word, are apart.
+
+#define LINE_REGISTER_WORDS (LINE_REGISTERS / 2)
+#define LINE_VCOUNT_WORD (REG_VCOUNT / 2)
+
+// The registers are used as u16 everywhere else
+typedef u32 __attribute__((may_alias)) RegisterWord;
 
 typedef struct
 {
-  u16 registers[LINE_REGISTERS];
+  u32 vcount;
+  u32 *registers;
   s32 affine_x[2];
   s32 affine_y[2];
 } LineState;
 
 static LineState ALIGN_DATA pending_line[GBA_SCREEN_HEIGHT];
+static u32 ALIGN_DATA pending_registers[GBA_SCREEN_HEIGHT][LINE_REGISTER_WORDS];
+static u32 *last_registers = pending_registers[0];
 u32 pending_lines = 0;
 
 void render_pending_lines(void)
 {
   LineState *line = pending_line;
+  u32 *registers = NULL;
   u32 lines = pending_lines;
 
   pending_lines = 0;
 
   for (; lines > 0; lines--, line++)
   {
-    memcpy(line_registers, line->registers, sizeof(line->registers));
+    if (line->registers != registers)
+    {
+      registers = line->registers;
+      memcpy(line_registers, registers, sizeof(line_registers));
+    }
+
+    ((RegisterWord *)line_registers)[LINE_VCOUNT_WORD] = line->vcount;
     line_affine_x[0] = line->affine_x[0];
     line_affine_x[1] = line->affine_x[1];
     line_affine_y[0] = line->affine_y[0];
@@ -3994,17 +4013,35 @@ void render_pending_lines(void)
   }
 }
 
+static u32 line_registers_changed(const RegisterWord *current)
+{
+  u32 changed = current[0] ^ last_registers[0];
+  u32 i;
+
+  for (i = LINE_VCOUNT_WORD + 1; i < LINE_REGISTER_WORDS; i++)
+    changed |= current[i] ^ last_registers[i];
+
+  return changed;
+}
+
 void update_scanline(void)
 {
+  const RegisterWord *current = (RegisterWord *)io_registers;
   LineState *line;
 
   // Turning the screen off and on can make a line end more than once
   if (pending_lines == GBA_SCREEN_HEIGHT)
     render_pending_lines();
 
-  line = pending_line + pending_lines;
+  if ((pending_lines == 0) || (line_registers_changed(current) != 0))
+  {
+    last_registers = (pending_lines == 0) ? pending_registers[0] : (last_registers + LINE_REGISTER_WORDS);
+    memcpy(last_registers, current, sizeof(pending_registers[0]));
+  }
 
-  memcpy(line->registers, io_registers, sizeof(line->registers));
+  line = pending_line + pending_lines;
+  line->vcount = current[LINE_VCOUNT_WORD];
+  line->registers = last_registers;
   line->affine_x[0] = affine_reference_x[0];
   line->affine_x[1] = affine_reference_x[1];
   line->affine_y[0] = affine_reference_y[0];
