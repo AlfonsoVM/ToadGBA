@@ -3858,8 +3858,9 @@ static void render_scanline(void)
 
   // Apply color correction + brightness. Three paths, fastest to slowest:
   //
-  // 1. Identity  — all sliders neutral, no color correction: just OR the alpha bit.
-  //    Uses u32 pairs to process 2 pixels per store (120 iterations instead of 240).
+  // 1. Identity  — all sliders neutral, no color correction: nothing to do. The GE does
+  //    not use the alpha bit of screen_texture, it always draws it without blending or
+  //    with fixed weights.
   //
   // 2. Separable — brightness/contrast/colortemp only (no saturation, no color correction,
   //    no RGB boost): per-channel 32-byte LUTs (96 bytes total) that fit in a few cache
@@ -3872,9 +3873,7 @@ static void render_scanline(void)
 
     if (lut_is_identity)
     {
-      // Opt 1: u32 pairs — OR alpha into 2 pixels per iteration
-      for (u32 x = 0; x < 120; x++)
-        row32[x] |= 0x80008000u;
+      // Opt 1: the line is ready
     }
     else if (lut_is_separable)
     {
