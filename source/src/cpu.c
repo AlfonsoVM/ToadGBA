@@ -3360,6 +3360,16 @@ static inline void FlushCacheLine(void *CacheLine)
 #define generate_block_vars_thumb()                                           \
   u32 last_opcode;                                                            \
 
+// Instructions that give the stack pointer a new value, not relative to the old one:
+// MOV SP, Rs / data processing, LDR and LDM with SP as destination
+#define changes_stack_thumb(opcode)                                           \
+  (((opcode) & 0xFF87) == 0x4685)                                             \
+
+#define changes_stack_arm(opcode)                                             \
+  (((((opcode) & 0x0C00F000) == 0x0000D000) && (((opcode) & 0x000F0000) != 0x000D0000)) || \
+   (((opcode) & 0x0C10F000) == 0x0410D000) ||                                 \
+   (((opcode) & 0x0E102000) == 0x08102000))                                   \
+
 #define arm_fix_pc()                                                          \
   pc &= ~0x03;                                                                \
 
@@ -3436,6 +3446,7 @@ static u8 *translate_block_##type(u32 pc)                                     \
                                                                               \
   TRANSLATION_REGION_TYPE translation_region = TRANSLATION_REGION_READONLY;   \
                                                                               \
+  u32 stack_in_iwram;                                                         \
   generate_block_vars_##type();                                               \
   generate_block_extra_vars_##type();                                         \
   type##_fix_pc();                                                            \
@@ -3474,6 +3485,17 @@ static u8 *translate_block_##type(u32 pc)                                     \
     printf("  writable_code_cache = %p\n", writable_code_cache);             \
     return NULL;                                                              \
   }                                                                           \
+                                                                              \
+  /* The stack is accessed directly, as if it were always in IWRAM. If this\
+   * game has it in EWRAM, all the code has to be translated again. */        \
+  if ((iwram_stack_optimize != 0) && ((reg[REG_SP] >> 24) == 0x02))           \
+  {                                                                           \
+    iwram_stack_optimize = 0;                                                 \
+    flush_translation_cache(TRANSLATION_REGION_READONLY, FLUSH_REASON_FULL_CACHE); \
+    return NULL;                                                              \
+  }                                                                           \
+                                                                              \
+  stack_in_iwram = iwram_stack_optimize & option_stack_optimize;              \
                                                                               \
   switch (translation_region)                                                 \
   {                                                                           \
@@ -3597,6 +3619,10 @@ static u8 *translate_block_##type(u32 pc)                                     \
     block_data.type[block_data_position].block_offset = translation_ptr;      \
                                                                               \
     translate_##type##_instruction();                                         \
+                                                                              \
+    /* From here to the end of the block, the stack may be anywhere */        \
+    if (changes_stack_##type(opcode))                                         \
+      stack_in_iwram = 0;                                                     \
     block_data_position++;                                                    \
                                                                               \
     /* If it went too far the cache needs to be flushed and the process       \

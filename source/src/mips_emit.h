@@ -2080,7 +2080,7 @@ void force_user_mode_body(CPU_MODE_TYPE cpu_mode, CPU_MODE_TYPE new_mode)
   arm_block_memory_force_user_##s_bit##_##access_type##_prologue();           \
   arm_block_memory_address_##access_type(offset_type, writeback_type);        \
                                                                               \
-  if ((rn == REG_SP) && ((iwram_stack_optimize & option_stack_optimize) != 0))\
+  if ((rn == REG_SP) && (stack_in_iwram != 0))                                \
   {                                                                           \
     mips_emit_andi(reg_a1, reg_a2, 0x7FFC);                                   \
     generate_load_imm(reg_a0, (u32)iwram);                                    \
@@ -2503,7 +2503,7 @@ void force_user_mode_body(CPU_MODE_TYPE cpu_mode, CPU_MODE_TYPE new_mode)
                                                                               \
   thumb_block_memory_offset_##access_type(offset_type);                       \
                                                                               \
-  if ((iwram_stack_optimize & option_stack_optimize) != 0)                    \
+  if (stack_in_iwram != 0)                                                    \
   {                                                                           \
     mips_emit_andi(reg_a1, reg_a2, 0x7FFC);                                   \
     generate_load_imm(reg_a0, (u32)iwram);                                    \
