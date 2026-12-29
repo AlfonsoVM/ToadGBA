@@ -1,7 +1,8 @@
 @ ROM de prueba de ToadGBA: transparencias entre fondos de texto y sprites (modo 0).
 @ Cada 8 líneas cambia qué capas se mezclan (BLDCNT), cuánto (BLDALPHA) y si hay
 @ ventana. Incluye una sola capa sobre todo, varias capas a la vez, capas de debajo
-@ que no se mezclan, saturación de color y un sprite semitransparente.
+@ que no se mezclan, saturación de color y un sprite semitransparente. En cada línea
+@ cambian además tres colores de la paleta, con escrituras de 8, 16 y 32 bits.
 .syntax unified
 .global _start
 .arm
@@ -123,6 +124,20 @@ bucle:
   eorne r4, r4, #0x32
   strh r1, [r0, #0x48]
   strh r4, [r0, #0x4A]
+  mov r2, #0x05000000       @ paleta: un tamaño de escritura distinto cada línea
+  ldr r1, =0x4D2F
+  mul r4, r1, r3
+  and r5, r3, #3
+  and r6, r3, #0x3C
+  add r2, r2, r6, lsl #1
+  cmp r5, #0
+  strbeq r4, [r2, #2]
+  cmp r5, #1
+  strheq r4, [r2, #4]
+  cmp r5, #2
+  streq r4, [r2, #8]
+  cmp r5, #3
+  stmiaeq r2, {r4, r6}
   b bucle
 .ltorg
 
