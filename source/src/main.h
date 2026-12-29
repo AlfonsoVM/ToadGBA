@@ -127,6 +127,7 @@ extern u32 option_saturation;
 extern u32 option_colortemp;
 extern u32 option_grid;
 extern u32 option_frame_blend;
+extern u32 emulated_frame;
 extern u32 option_color_r;
 extern u32 option_color_g;
 extern u32 option_color_b;
