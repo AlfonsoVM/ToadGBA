@@ -16,10 +16,15 @@ algún juego puede necesitar la BIOS original.
 El binario lleva los cambios de `correcciones.s`, con la misma licencia. Hacen que estas
 funciones devuelvan lo mismo que la BIOS original:
 
+- `RegisterRamReset`: la que había no borraba la última zona de memoria que se le pedía, no
+  ponía la pantalla en blanco y devolvía otro valor. Drill Dozer, Phalanx, Crazy Chase y
+  Tweety and the Magic Gems se quedaban en blanco.
+- `CpuSet`, `CpuFastSet`, LZ77 y Diff: no copian nada si el origen está en la zona de la
+  BIOS. Demikids Light y Dark Version se colgaban.
 - Descompresión RL a RAM: lee bien la cabecera si los datos no están alineados. Sin esto,
   Mortal Kombat Deadly Alliance y Tournament Edition salían con basura en pantalla.
 - `Div` y `DivArm`: signo del resto cuando el divisor es negativo.
-- `CpuSet`, LZ77 y RL: valores que quedan en R0, R1 y R3 al volver.
+- Valores que quedan en R0, R1 y R3 al volver de casi todas ellas.
 
 Para rehacerlo: `python3 corregir.py <bios original> free_bios.bin`.
-SHA-256 del resultado: 5250790bbd0531b66ab1d22cada50c3a802dcece8bdfee66aac4338e1061a40f
+SHA-256 del resultado: 1cc7043568f0712aefc14041a832455370f8491c55e4bd89a95248c5e36a45a7
