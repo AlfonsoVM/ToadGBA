@@ -32,6 +32,8 @@
 #define FILTER_NEAREST        0
 #define FILTER_BILINEAR       1
 #define FILTER_SHARP_BILINEAR 2   // GPU 2x nearest upscale into buffer + GPU bilinear to screen
+#define FILTER_SMOOTH         3   // The same with a filtered first pass, softer
+#define FILTER_COUNT          4
 
 // color correction modes
 #define COLOR_CORRECTION_OFF      0
@@ -59,7 +61,7 @@
 // grid filter (0=off, 1=subtle horizontal, 2=full GBA grid)
 #define GRID_MIN     0
 #define GRID_DEFAULT 0
-#define GRID_MAX     2
+#define GRID_MAX     3 // 0 = off, then from soft to strong
 
 // per-channel RGB gain (0-8, 4=neutral/1.0x, 0=black, 8=2x)
 #define COLOR_RGB_MIN     0

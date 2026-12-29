@@ -108,48 +108,8 @@ static u16 *scale2x_buffer = (u16 *)(0x4000000 + (PSP_FRAME_SIZE * 2) + (256 * 2
 #define BLEND_LAST_VRAM_OFFSET  (BLEND_MIX_VRAM_OFFSET + BLEND_SIZE) // even frames, then odd ones
 static u16 *blend_mix_texture  = (u16 *)(0x4000000 + BLEND_MIX_VRAM_OFFSET);
 
-// Grid filter — simulates GBA LCD pixel grid
-// 0=off, 1=subtle (horizontal lines only), 2=full grid (GBA-accurate)
-#define GRID_MIN     0
-#define GRID_DEFAULT 0
-#define GRID_MAX     2
-
-// Per-channel darkening LUTs — 32 bytes each (fit in one cache line each, stay hot).
-// lut[i] = floor(i * factor / 32) for i = 0..31.
-// 192 KB of full-pixel LUTs eliminated — random pixel access no longer causes cache thrash.
-static const u8 grid_lut30[32] = { // factor 30/32 ≈ 94% (subtle row)
-   0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,10,11,12,13,14,
-  15,16,17,17,18,19,20,21,22,23,24,25,26,27,28,29
-};
-static const u8 grid_lut28[32] = { // factor 28/32 = 87.5% (edge)
-   0, 0, 1, 2, 3, 3, 5, 6, 7, 7, 8, 9,10,10,12,13,
-  14,14,15,16,17,18,19,19,21,22,23,23,24,25,26,27
-};
-static const u8 grid_lut24[32] = { // factor 24/32 = 75% (corner)
-   0, 0, 1, 2, 3, 3, 4, 5, 6, 6, 7, 8, 9, 9,10,11,
-  12,12,13,14,15,15,16,17,18,18,19,20,21,21,22,23
-};
-
-// Darken an RGB555 pixel using a per-channel LUT. 3 table reads + 2 shifts + OR.
-// All three LUTs fit in ~6 cache lines and stay hot across an entire frame.
-#define GRID_DARKEN(px, lut) \
-  ((u32)(lut[((px) >> 10) & 0x1F] << 10) | \
-   (u32)(lut[((px) >>  5) & 0x1F] <<  5) | \
-   (u32)(lut[( px)        & 0x1F]       ) | 0x8000u)
-
-// Grid overlay — drawn as a GPU pass directly on the PSP framebuffer in screen space.
-//
-// Previous approach (pixel_double): CPU read screen_texture (VRAM, slow) and wrote a
-// darkened 480×320 buffer. GPU then bilinearly scaled this down to the display height,
-// blurring the alternating dark/normal rows into an almost uniform result → subtle lines
-// invisible, and significant CPU overhead reading VRAM.
-//
-// Current approach: after the main screen render, issue a second GU pass that draws
-// 1-px-tall horizontal strips (and optional vertical strips) at the GBA row/column
-// boundaries in PSP screen-space coordinates. A multiply-blend (GU_FIX src=0, dst=factor)
-// darkens only the covered pixels without any CPU reads of screen_texture. Lines are at
-// exact PSP framebuffer resolution regardless of display mode, and the GPU workload is
-// trivial (~159 sprites). Zero CPU VRAM reads.
+// Grid — the dark lines between the pixels of the GBA screen, see apply_grid_overlay_gu().
+// The levels are in main.h.
 
 // Current display rectangle — set once per mode-change in generate_display_list_2x_for_rect
 // so apply_grid_overlay_gu() knows where to draw screen-space lines.
@@ -158,12 +118,10 @@ static u32 cur_disp_dy = 0;
 static u32 cur_disp_dw = PSP_SCREEN_WIDTH;
 static u32 cur_disp_dh = PSP_SCREEN_HEIGHT;
 
-// Vertex buffers for grid-overlay sprites. Pre-allocated in BSS (not inside the display
-// list) to avoid overflowing the 512-word display_list buffer with vertex data.
-// Float positions (GU_VERTEX_32BITF) sidestep s16-struct padding concerns.
-typedef struct { float x, y, z; } GridVtxF;
-static ALIGN_PSPDATA GridVtxF grid_vtx_h[2 * GBA_SCREEN_HEIGHT];  // horizontal lines
-static ALIGN_PSPDATA GridVtxF grid_vtx_v[2 * GBA_SCREEN_WIDTH];   // vertical lines
+// A strip, one pixel wide, for each column and for each row of the PSP screen. As they do
+// not change with every frame, they are only calculated when the screen mode changes.
+typedef struct { u32 color; float x, y, z; } GridVertex;
+static ALIGN_PSPDATA GridVertex grid_vertices[2 * (1 + PSP_SCREEN_WIDTH + PSP_SCREEN_HEIGHT)];
 
 void *disp_frame;
 void *draw_frame;
@@ -4618,17 +4576,6 @@ static void generate_display_list(float mag)
 // Each GBA pixel becomes an exact 2×2 block — no smoothing, no rounding.
 // GPU then applies bilinear only for the sub-integer vertical step (320→272),
 // which is a much smaller interpolation than going directly from 160→272.
-// Sharp Bilinear pixel doubler: 240×160 → 480×320.
-// Grid filter is integrated here so the scale2x_buffer is only traversed once.
-//
-// Grid pixel layout in the 2×2 output block for each source pixel p:
-//   dst_t[sx*2]   dst_t[sx*2+1]     (even dst row = sy*2)
-//   dst_b[sx*2]   dst_b[sx*2+1]     (odd  dst row = sy*2+1)
-//
-//   grid=0:  p      p       p      p
-//   grid=1:  p      p       p30    p30   (subtle: odd row darkened)
-//   grid=2:  p      p28     p28    p24   (full:   odd col + odd row borders)
-//
 // Sharp Bilinear companion display list: same screen rect as the current display mode,
 // but UV coordinates are doubled (u=0..480, v=0..320) to map scale2x_buffer correctly.
 //
@@ -4693,95 +4640,110 @@ static void generate_display_list_2x_for_rect(u32 dx, u32 dy, u32 dw, u32 dh)
   sceGuFinish();
 }
 
-// Grid overlay — draws horizontal (and optional vertical) darkening strips over the
-// PSP framebuffer using GPU multiply blend. Runs after the main screen render so it
-// operates at native PSP resolution: no bilinear blurring, no CPU VRAM reads.
+// Grid overlay: multiplies the PSP framebuffer by the brightness of each column and of
+// each row. Runs in the GE, after the main screen render.
 //
-// Blend equation: result = 0×drawn_color + darken_factor×existing_framebuffer
-//   → each covered pixel is multiplied by darken_factor, leaving uncovered pixels intact.
-//
-// Subtle (grid=1): 159 horizontal strips, factor ≈ 30/32 = 93.75%.
-// Full   (grid=2): same horizontal strips + 239 vertical strips, each at 87.5%.
-//   Intersections receive 87.5%×87.5% ≈ 76.6%, matching the lut24 (75%) corner target.
-//
-// Vertex cache: the line positions depend only on the display rect (dx/dy/dw/dh) and
-// option_grid. The rect changes at most once per session (when the user picks a display
-// mode), so we store the last-built parameters and skip the rebuild + D-cache flush on
-// every subsequent frame. Once flushed to main RAM, the GPU DMA can reuse the buffer
-// indefinitely without further CPU involvement.
-static u32 gvtx_nh = 0, gvtx_nv = 0;             // cached vertex counts
-static u32 gvtx_last_dx = ~0u, gvtx_last_dy = ~0u;
-static u32 gvtx_last_dw = ~0u, gvtx_last_dh = ~0u;
-static u32 gvtx_last_grid = ~0u;
+// A GBA pixel is not a whole number of PSP pixels wide, so lines of one PSP pixel would be
+// uneven. Instead, each strip is as dark as the part of a line that it covers, and every
+// GBA pixel loses the same light.
+
+static u32 add_grid_strips(GridVertex *v, u32 is_column, u32 gba_size, u32 brightness, u32 width)
+{
+  const u32 first = (is_column != 0) ? cur_disp_dx : cur_disp_dy;
+  const u32 size  = (is_column != 0) ? cur_disp_dw : cur_disp_dh;
+  const u32 limit = (is_column != 0) ? PSP_SCREEN_WIDTH : PSP_SCREEN_HEIGHT;
+  const float scale = (float)gba_size / (float)size;
+  const float line = (float)width / 256.0f;
+  u32 count = 0;
+  u32 i;
+
+  for (i = 0; (i < size) && ((first + i) < limit); i++)
+  {
+    // What this strip covers, in GBA pixels. The line is at the end of each one.
+    float from = (float)i * scale;
+    const float to = from + scale;
+    float covered = 0.0f;
+
+    while (from < to)
+    {
+      const float cell = (float)(u32)(from + 0.0001f);
+      const float end = (to < (cell + 1.0f)) ? to : (cell + 1.0f);
+      const float dark = (from > (cell + 1.0f - line)) ? from : (cell + 1.0f - line);
+
+      if (end > dark)
+        covered += end - dark;
+
+      from = end + 0.0001f;
+    }
+
+    const u32 light = 255 - (u32)(((covered / scale) * (float)(255 - brightness)) + 0.5f);
+    const float x0 = (float)((is_column != 0) ? (first + i) : cur_disp_dx);
+    const float y0 = (float)((is_column != 0) ? cur_disp_dy : (first + i));
+
+    v[0].color = v[1].color = 0xFF000000 | (light << 16) | (light << 8) | light;
+    v[0].x = x0;
+    v[0].y = y0;
+    v[1].x = (is_column != 0) ? (x0 + 1.0f) : (x0 + (float)cur_disp_dw);
+    v[1].y = (is_column != 0) ? (y0 + (float)cur_disp_dh) : (y0 + 1.0f);
+    v[0].z = v[1].z = 0.0f;
+    v += 2;
+    count += 2;
+  }
+
+  return count;
+}
 
 static void apply_grid_overlay_gu(void)
 {
-  if (option_grid == 0) return;
+  // Brightness of the lines (0 to 255), their width (256 is a GBA pixel), and how much
+  // light is added to the whole screen to make up for them (255 is the double)
+  static const u8 grid_brightness[GRID_MAX + 1] = { 255, 208, 168, 128 };
+  static const u8 grid_width[GRID_MAX + 1]      = {   0, 112, 128, 128 };
+  static const u8 grid_light[GRID_MAX + 1]      = {   0,  16,  28,  40 };
+  static u32 last_dx = ~0u, last_dy, last_dw, last_dh, last_grid;
+  static u32 count;
 
-  const u32 dx = cur_disp_dx, dy = cur_disp_dy;
-  const u32 dw = cur_disp_dw, dh = cur_disp_dh;
+  // Without enlarging, there is no room for the lines
+  if ((option_grid == 0) || (option_grid > GRID_MAX) || (cur_disp_dw <= GBA_SCREEN_WIDTH))
+    return;
 
-  // Rebuild vertex arrays only when the display rect or grid mode has changed.
-  if (dx != gvtx_last_dx || dy != gvtx_last_dy ||
-      dw != gvtx_last_dw || dh != gvtx_last_dh ||
-      option_grid != gvtx_last_grid)
+  if ((cur_disp_dx != last_dx) || (cur_disp_dy != last_dy) || (cur_disp_dw != last_dw) ||
+      (cur_disp_dh != last_dh) || (option_grid != last_grid))
   {
-    gvtx_nh = 0;
-    for (u32 k = 1; k < GBA_SCREEN_HEIGHT; k++)
-    {
-      const float y = (float)(dy + (k * dh) / GBA_SCREEN_HEIGHT);
-      grid_vtx_h[gvtx_nh].x = (float)dx;        grid_vtx_h[gvtx_nh].y = y;        grid_vtx_h[gvtx_nh].z = 0.0f; gvtx_nh++;
-      grid_vtx_h[gvtx_nh].x = (float)(dx + dw); grid_vtx_h[gvtx_nh].y = y + 1.0f; grid_vtx_h[gvtx_nh].z = 0.0f; gvtx_nh++;
-    }
-    sceKernelDcacheWritebackRange(grid_vtx_h, gvtx_nh * sizeof(GridVtxF));
+    const u32 light = grid_light[option_grid];
 
-    gvtx_nv = 0;
-    if (option_grid == 2)
-    {
-      for (u32 k = 1; k < GBA_SCREEN_WIDTH; k++)
-      {
-        const float x = (float)(dx + (k * dw) / GBA_SCREEN_WIDTH);
-        grid_vtx_v[gvtx_nv].x = x;        grid_vtx_v[gvtx_nv].y = (float)dy;        grid_vtx_v[gvtx_nv].z = 0.0f; gvtx_nv++;
-        grid_vtx_v[gvtx_nv].x = x + 1.0f; grid_vtx_v[gvtx_nv].y = (float)(dy + dh); grid_vtx_v[gvtx_nv].z = 0.0f; gvtx_nv++;
-      }
-      sceKernelDcacheWritebackRange(grid_vtx_v, gvtx_nv * sizeof(GridVtxF));
-    }
+    grid_vertices[0].color = grid_vertices[1].color = 0xFF000000 | (light << 16) | (light << 8) | light;
+    grid_vertices[0].x = (float)cur_disp_dx;
+    grid_vertices[0].y = (float)cur_disp_dy;
+    grid_vertices[1].x = (float)(cur_disp_dx + cur_disp_dw);
+    grid_vertices[1].y = (float)(cur_disp_dy + cur_disp_dh);
+    grid_vertices[0].z = grid_vertices[1].z = 0.0f;
 
-    gvtx_last_dx = dx; gvtx_last_dy = dy;
-    gvtx_last_dw = dw; gvtx_last_dh = dh;
-    gvtx_last_grid = option_grid;
+    count = 2;
+    count += add_grid_strips(grid_vertices + count, 1, GBA_SCREEN_WIDTH,
+     grid_brightness[option_grid], grid_width[option_grid]);
+    count += add_grid_strips(grid_vertices + count, 0, GBA_SCREEN_HEIGHT,
+     grid_brightness[option_grid], grid_width[option_grid]);
+    sceKernelDcacheWritebackRange(grid_vertices, count * sizeof(GridVertex));
+
+    last_dx = cur_disp_dx;
+    last_dy = cur_disp_dy;
+    last_dw = cur_disp_dw;
+    last_dh = cur_disp_dh;
+    last_grid = option_grid;
   }
 
-  // Use cached counts from here on (valid whether we just rebuilt or reused).
-  const u32 nh = gvtx_nh;
-  const u32 nv = gvtx_nv;
-
-  // GU FIX blend color: 8-bit per channel, uniform R=G=B so endianness doesn't matter.
-  // subtle: 0xEF/0xFF ≈ 93.75% (matches grid_lut30 factor 30/32)
-  // full  : 0xDF/0xFF ≈ 87.45% (matches grid_lut28 factor 28/32)
-  const u32 darken = (option_grid == 1) ? 0x00EFEFEFu : 0x00DFDFDFu;
-
-  // GPU pass: multiply-blend lines over the current framebuffer.
-  // It starts when the GE finishes the main render.
   sceGuStart(GU_DIRECT, display_list_grid);
   sceGuDisable(GU_TEXTURE_2D);
   sceGuEnable(GU_BLEND);
-  // result = 0×src + darken×dst  →  darken the framebuffer under each strip
-  sceGuBlendFunc(GU_ADD, GU_FIX, GU_FIX, 0x00000000u, darken);
-
-  sceGuDrawArray(GU_SPRITES,
-                 GU_VERTEX_32BITF | GU_TRANSFORM_2D,
-                 (s32)nh, NULL, grid_vtx_h);
-
-  if (option_grid == 2)
-  {
-    // Vertical pass: intersections are re-darkened by the same factor, giving
-    // 87.5% × 87.5% ≈ 76.6% at corners (close to lut24's 75% target).
-    sceGuDrawArray(GU_SPRITES,
-                   GU_VERTEX_32BITF | GU_TRANSFORM_2D,
-                   (s32)nv, NULL, grid_vtx_v);
-  }
-
+  // Light: result = light * screen + screen
+  sceGuBlendFunc(GU_ADD, GU_DST_COLOR, GU_FIX, 0, 0x00FFFFFF);
+  sceGuDrawArray(GU_SPRITES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D,
+   2, NULL, grid_vertices);
+  // Lines: result = 0 * strip + strip * screen
+  sceGuBlendFunc(GU_ADD, GU_FIX, GU_SRC_COLOR, 0, 0);
+  sceGuDrawArray(GU_SPRITES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D,
+   (s32)(count - 2), NULL, grid_vertices + 2);
   sceGuDisable(GU_BLEND);
   sceGuEnable(GU_TEXTURE_2D);
   sceGuFinish();
@@ -4992,9 +4954,11 @@ static void bitbilt_gu(void)
 
   source_texture = blend_frames();
 
-  if (option_screen_filter == FILTER_SHARP_BILINEAR)
+  if (option_screen_filter >= FILTER_SHARP_BILINEAR)
   {
     u32 i;
+    // Smooth: the first pass is filtered too, like a bicubic
+    const u32 pass1_filter = (option_screen_filter == FILTER_SMOOTH) ? GU_LINEAR : GU_NEAREST;
     Vertex *v, *vp;
 
     // Two-pass GPU Sharp Bilinear:
@@ -5011,7 +4975,7 @@ static void bitbilt_gu(void)
     sceGuScissor(0, 0, SCALE2X_W, SCALE2X_H);
     sceGuTexMode(GU_PSM_5551, 0, 0, GU_FALSE);
     sceGuTexImage(0, 256, 256, GBA_LINE_SIZE, source_texture);
-    sceGuTexFilter(GU_NEAREST, GU_NEAREST);
+    sceGuTexFilter(pass1_filter, pass1_filter);
     sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGBA);
     sceGuDisable(GU_BLEND);
     sceGuEnable(GU_TEXTURE_2D);
@@ -5248,6 +5212,12 @@ static void bitbilt_sw(void)
     d0 += (GBA_LINE_SIZE * 2);
   }
   
+  cur_disp_dx = 60;
+  cur_disp_dy = 16;
+  cur_disp_dw = 360;
+  cur_disp_dh = 240;
+  apply_grid_overlay_gu();
+
   // Apply overlay after software rendering is complete
   render_overlay();
 }
@@ -5264,7 +5234,7 @@ void video_resolution_small(void)
   // Map filter option to GU value (GU_NEAREST=0, GU_LINEAR=1).
   // Sharp Bilinear: CPU does 2× pixel double; GU applies bilinear for the 320→272 step.
   // Nearest/Bilinear: pass directly to GU.
-  u32 gu_filter = (option_screen_filter == FILTER_SHARP_BILINEAR) ? GU_LINEAR : option_screen_filter;
+  u32 gu_filter = (option_screen_filter >= FILTER_SHARP_BILINEAR) ? GU_LINEAR : option_screen_filter;
 
   // Clear BOTH PSP framebuffers before returning to gameplay. Without this,
   // the framebuffer that was last displaying the game-selection menu retains
