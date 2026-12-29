@@ -51,6 +51,7 @@ int (*__draw_volume_status)(int draw);
 #define render_scanline_dest_alpha          u32
 #define render_scanline_dest_alpha_obj      u32
 #define render_scanline_dest_color16        u16
+#define render_scanline_dest_direct         u16
 #define render_scanline_dest_color32        u32
 #define render_scanline_dest_partial_alpha  u32
 #define render_scanline_dest_copy_tile      u16
@@ -230,6 +231,8 @@ static void render_scanline_text_base_color32(u32 layer, u32 start, u32 end, voi
 static void render_scanline_text_transparent_color32(u32 layer, u32 start, u32 end, void *scanline);
 static void render_scanline_text_base_alpha(u32 layer, u32 start, u32 end, void *scanline);
 static void render_scanline_text_transparent_alpha(u32 layer, u32 start, u32 end, void *scanline);
+static void render_scanline_text_transparent_direct(u32 layer, u32 start, u32 end, void *scanline);
+static void render_scanline_affine_transparent_direct(u32 layer, u32 start, u32 end, void *scanline);
 static void render_scanline_affine_base_normal(u32 layer, u32 start, u32 end, void *scanline);
 static void render_scanline_affine_transparent_normal(u32 layer, u32 start, u32 end, void *scanline);
 static void render_scanline_affine_base_color16(u32 layer, u32 start, u32 end, void *scanline);
@@ -365,6 +368,28 @@ static void order_layers(u8 layer_flags);
 
 #define tile_expand_transparent_color32(index)                                \
   tile_expand_base_color16(index)                                             \
+
+
+// Blend with the color that is already in the scanline. The intermediate values
+// are the same as in blend_saturate_pixel.
+
+#define tile_expand_transparent_direct(index)                                 \
+  pixel_top = palette[current_pixel];                                         \
+  pixel_bottom = dest_ptr[index];                                             \
+  pixel_top = (pixel_top | (pixel_top << 16)) & 0x03E07C1F;                   \
+  pixel_bottom = (pixel_bottom | (pixel_bottom << 16)) & 0x03E07C1F;          \
+  pixel_top = ((pixel_top * blend_a) + (pixel_bottom * blend_b)) >> 4;        \
+  if ((pixel_top & 0x04008020) != 0)                                          \
+  {                                                                           \
+    if ((pixel_top & 0x04000000) != 0)                                        \
+      pixel_top |= 0x03E00000;                                                \
+    if ((pixel_top & 0x00008000) != 0)                                        \
+      pixel_top |= 0x00007C00;                                                \
+    if ((pixel_top & 0x00000020) != 0)                                        \
+      pixel_top |= 0x0000001F;                                                \
+  }                                                                           \
+  pixel_top &= 0x03E07C1F;                                                    \
+  dest_ptr[index] = (pixel_top >> 16) | pixel_top;                            \
 
 
 // Operations for isolation 8bpp pixels within 32bpp pixel blocks.
@@ -1150,6 +1175,14 @@ static void order_layers(u8 layer_flags);
 #define render_scanline_extra_variables_transparent_color32(bg_type)          \
   render_scanline_extra_variables_transparent_color()                         \
 
+#define render_scanline_extra_variables_transparent_direct(bg_type)           \
+  u16 *palette = palette_ram;                                                 \
+  u32 pixel_top, pixel_bottom;                                                \
+  u32 blend_a = pIO_REG(REG_BLDALPHA) & 0x1F;                                 \
+  u32 blend_b = (pIO_REG(REG_BLDALPHA) >> 8) & 0x1F;                          \
+  blend_a = LIMIT_MAX(blend_a, 16);                                           \
+  blend_b = LIMIT_MAX(blend_b, 16);                                           \
+
 
 // Build text scanline rendering functions.
 
@@ -1226,6 +1259,7 @@ render_scanline_text_builder(base, color32);
 render_scanline_text_builder(transparent, color32);
 render_scanline_text_builder(base, alpha);
 render_scanline_text_builder(transparent, alpha);
+render_scanline_text_builder(transparent, direct);
 
 
 #define affine_render_bg_pixel_normal()                                       \
@@ -1623,6 +1657,7 @@ render_scanline_affine_builder(base, color32);
 render_scanline_affine_builder(transparent, color32);
 render_scanline_affine_builder(base, alpha);
 render_scanline_affine_builder(transparent, alpha);
+render_scanline_affine_builder(transparent, direct);
 
 
 #define bitmap_render_pixel_mode3(alpha_op)                                   \
@@ -1808,7 +1843,8 @@ render_scanline_bitmap_builder(mode5, normal, 160, 128);
   render_scanline_##type##_base_color16,                                      \
   render_scanline_##type##_transparent_color16,                               \
   render_scanline_##type##_base_color32,                                      \
-  render_scanline_##type##_transparent_color32                                \
+  render_scanline_##type##_transparent_color32,                               \
+  render_scanline_##type##_transparent_direct                                 \
 }                                                                             \
 
 
@@ -2940,6 +2976,81 @@ static void expand_brighten_partial_alpha(u32 *screen_src_ptr, u16 *screen_dest_
   }                                                                           \
 }                                                                             \
 
+// Alpha blend a scanline without keeping what is below each pixel: draw the final
+// colors, and blend the target A over them. This is only right if there is just one
+// BG as target A, no OBJ involved, and all that is below it is target B. Otherwise
+// draw nothing and return 0.
+
+static u32 render_layers_direct_blend(u16 *scanline, u32 start, u32 end, u32 enable_flags, u16 dispcnt, u16 bldcnt, TileLayerRenderStruct *layer_renderers)
+{
+  s32 blend_pos = -1;
+  u32 below_is_b = bldcnt & 0x2000;
+  u32 is_empty = 1;
+  u32 layer_order_pos;
+  u8 current_layer;
+
+  for (layer_order_pos = 0; layer_order_pos < layer_count; layer_order_pos++)
+  {
+    current_layer = layer_order[layer_order_pos];
+    u32 layer_bit = ((current_layer & 0x04) != 0) ? 0x10 : (1 << current_layer);
+
+    if ((enable_flags & layer_bit) == 0)
+      continue;
+
+    if ((bldcnt & layer_bit) != 0)
+    {
+      if ((blend_pos >= 0) || (layer_bit == 0x10) || (below_is_b == 0))
+        return 0;
+
+      blend_pos = layer_order_pos;
+    }
+    else if ((bldcnt & (layer_bit << 8)) == 0)
+    {
+      below_is_b = 0;
+    }
+  }
+
+  for (layer_order_pos = 0; layer_order_pos < layer_count; layer_order_pos++)
+  {
+    current_layer = layer_order[layer_order_pos];
+    u32 is_obj = current_layer & 0x04;
+
+    if ((enable_flags & ((is_obj != 0) ? 0x10 : (1 << current_layer))) == 0)
+      continue;
+
+    if ((is_empty != 0) && ((is_obj != 0) || ((s32)layer_order_pos == blend_pos)))
+    {
+      fill_line_bg(normal, scanline, start, end);
+      is_empty = 0;
+    }
+
+    if (is_obj != 0)
+    {
+      render_obj_layer(normal, scanline, start, end);
+    }
+    else if ((s32)layer_order_pos == blend_pos)
+    {
+      layer_renderers[current_layer].direct_render_transparent(current_layer, start, end, scanline);
+    }
+    else if (is_empty != 0)
+    {
+      layer_renderers[current_layer].normal_render_base(current_layer, start, end, scanline);
+      is_empty = 0;
+    }
+    else
+    {
+      layer_renderers[current_layer].normal_render_transparent(current_layer, start, end, scanline);
+    }
+  }
+
+  if (is_empty != 0)
+  {
+    fill_line_bg(normal, scanline, start, end);
+  }
+
+  return 1;
+}
+
 #define render_condition_alpha                                                \
   (((pIO_REG(REG_BLDALPHA) & 0x1F1F) != 0x001F) &&                            \
    ((bldcnt & 0x003F) != 0) &&                                                 \
@@ -3008,6 +3119,8 @@ static void expand_brighten_partial_alpha(u32 *screen_src_ptr, u16 *screen_dest_
         {                                                                     \
           if (alpha_condition != 0)                                           \
           {                                                                   \
+            if (render_layers_direct_blend(scanline, _start, _end, enable_flags, dispcnt, bldcnt, layer_renderers) != 0) \
+              return;                                                         \
             u32 ALIGN_DATA screen_buffer[240];                                \
             renderer(alpha, alpha_obj, screen_buffer);                        \
             expand_blend(screen_buffer, scanline, _start, _end, bldcnt);      \
@@ -3094,6 +3207,7 @@ static void render_scanline_tile(u16 *scanline, u16 dispcnt)
   u8 current_layer;
   u32 layer_order_pos;
   u16 bldcnt = pIO_REG(REG_BLDCNT);
+  const u8 enable_flags = 0x3F;
   render_scanline_layer_functions_tile();
 
   // Disabled layer caching for now - was causing glitches
