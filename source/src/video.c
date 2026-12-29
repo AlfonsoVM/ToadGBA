@@ -69,6 +69,17 @@ int (*__draw_volume_status)(int draw);
 s32 ALIGN_DATA affine_reference_x[2];
 s32 ALIGN_DATA affine_reference_y[2];
 
+// The renderers use the state that the line had when it ended, not the current one.
+#define LINE_REGISTERS (REG_BLDY + 1)
+
+static u16 ALIGN_DATA line_registers[LINE_REGISTERS];
+static s32 line_affine_x[2];
+static s32 line_affine_y[2];
+
+#define io_registers line_registers
+#define affine_reference_x line_affine_x
+#define affine_reference_y line_affine_y
+
 
 static u32 ALIGN_PSPDATA display_list[512];
 static u32 ALIGN_PSPDATA display_list_blend[512];
@@ -3726,7 +3737,7 @@ static void render_scanline_window_##type(u16 *scanline, u16 dispcnt)         \
 render_scanline_window_builder(tile);
 render_scanline_window_builder(bitmap);
 
-void update_scanline(void)
+static void render_scanline(void)
 {
   u16 dispcnt = pIO_REG(REG_DISPCNT);
   u16 *screen_offset = screen_texture + (pIO_REG(REG_VCOUNT) << 8);
@@ -3842,6 +3853,62 @@ void update_scanline(void)
       }
     }
   }
+}
+
+#undef io_registers
+#undef affine_reference_x
+#undef affine_reference_y
+
+// Lines are not drawn when they end. Their state is stored here, and they are drawn
+// together, so the renderers and the game do not evict each other from the instruction
+// cache 160 times per frame. The pending lines have to be drawn before anything changes
+// the VRAM, the palette or the OAM (see draw_pending_lines in mips_stub.S and
+// dma_transfer), and when the screen ends.
+
+typedef struct
+{
+  u16 registers[LINE_REGISTERS];
+  s32 affine_x[2];
+  s32 affine_y[2];
+} LineState;
+
+static LineState ALIGN_DATA pending_line[GBA_SCREEN_HEIGHT];
+u32 pending_lines = 0;
+
+void render_pending_lines(void)
+{
+  LineState *line = pending_line;
+  u32 lines = pending_lines;
+
+  pending_lines = 0;
+
+  for (; lines > 0; lines--, line++)
+  {
+    memcpy(line_registers, line->registers, sizeof(line->registers));
+    line_affine_x[0] = line->affine_x[0];
+    line_affine_x[1] = line->affine_x[1];
+    line_affine_y[0] = line->affine_y[0];
+    line_affine_y[1] = line->affine_y[1];
+    render_scanline();
+  }
+}
+
+void update_scanline(void)
+{
+  LineState *line;
+
+  // Turning the screen off and on can make a line end more than once
+  if (pending_lines == GBA_SCREEN_HEIGHT)
+    render_pending_lines();
+
+  line = pending_line + pending_lines;
+
+  memcpy(line->registers, io_registers, sizeof(line->registers));
+  line->affine_x[0] = affine_reference_x[0];
+  line->affine_x[1] = affine_reference_x[1];
+  line->affine_y[0] = affine_reference_y[0];
+  line->affine_y[1] = affine_reference_y[1];
+  pending_lines++;
 
   affine_reference_x[0] += *((s16 *)io_registers + REG_BG2PB);
   affine_reference_y[0] += *((s16 *)io_registers + REG_BG2PD);

@@ -24,6 +24,7 @@ PRUEBAS = {
     "giro": None,      # la misma, con los fondos girados
     "mezcla": None,    # ROM propia, pruebas/mezcla/mezcla.s
     "copia": None,     # ROM propia, pruebas/copia/copia.s
+    "franjas": None,   # ROM propia, pruebas/franjas/franjas.s
 }
 MODELOS = {"1000": 0, "3000": 1}   # PSPModel en ppsspp.ini
 AQUI = Path(__file__).resolve().parent
@@ -100,7 +101,7 @@ def main():
     a = p.parse_args()
     a.salida = a.salida.resolve(); a.salida.mkdir(parents=True, exist_ok=True)
     subprocess.run([sys.executable, str(AQUI / "flags/generar.py"), str(a.salida / "flags.gba")], check=True)
-    for n in ("fundido", "afin", "mezcla", "copia"):
+    for n in ("fundido", "afin", "mezcla", "copia", "franjas"):
         ensamblar(AQUI / n / f"{n}.s", a.salida / f"{n}.gba")
     ensamblar(AQUI / "afin/afin.s", a.salida / "giro.gba", "--defsym", "GIRO=1")
     filas, fallos = [], 0

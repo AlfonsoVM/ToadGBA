@@ -2621,6 +2621,42 @@ patch_load_u32a:
   patch_handler load_u32a_ftable, 1
 
 
+# Draw the pending lines of the screen before the palette, the VRAM or the OAM
+# changes. It goes first in the handler: only $4, $5, $6 and $ra are in use.
+.macro draw_pending_lines
+  lui $1, %hi(pending_lines)
+  lw $1, %lo(pending_lines)($1)
+  beq $1, $0, no_lines\@
+  nop
+  addiu $sp, $sp, -16
+  sw $ra, 12($sp)                 # jal changes $ra before its delay slot
+  jal draw_pending_lines_now
+  nop
+  lw $ra, 12($sp)
+  addiu $sp, $sp, 16
+no_lines\@:
+.endm
+
+draw_pending_lines_now:
+  addiu $sp, $sp, -16
+  sw $ra, 12($sp)
+  sw $4, 8($sp)
+  sw $5, 4($sp)
+  sw $6, 0($sp)
+
+  save_registers_0                # save registers 1/2
+  jal render_pending_lines
+  save_registers_1                # save registers 2/2 (delay)
+  restore_registers
+
+  lw $6, 0($sp)
+  lw $5, 4($sp)
+  lw $4, 8($sp)
+  lw $ra, 12($sp)
+  jr $ra
+  addiu $sp, $sp, 16              # (delay)
+
+
 # Unsigned 8bit store handlers
 
 execute_store_ignore0_u8:
@@ -2659,12 +2695,14 @@ execute_store_io_u8:
   addiu $17, $17, -1              # waitstate cycles (delay)
 
 execute_store_palette_u8:
+  draw_pending_lines
   translate_region 5, patch_store_u8, palette_ram, 0x3FE
   lui $1, %hi(palette_update)     # tell video.c that the palette changed
   sw $1, %lo(palette_update)($1)  # cheap, but the address is non-zero
   store_u8_double palette_ram, -1
 
 execute_store_vram_u8:
+  draw_pending_lines
   region_check 6, patch_store_u8
 
   lui $2, %hi(obj_address)        # $2 = OBJ Tile address (delay)
@@ -2774,16 +2812,19 @@ execute_store_io_u16:
   addiu $17, $17, -1              # waitstate cycles (delay)
 
 execute_store_palette_u16:
+  draw_pending_lines
   translate_region 5, patch_store_u16, palette_ram, 0x3FE
   lui $1, %hi(palette_update)     # tell video.c that the palette changed
   sw $1, %lo(palette_update)($1)  # cheap, but the address is non-zero
   store_u16 palette_ram, -1
 
 execute_store_vram_u16:
+  draw_pending_lines
   translate_region_vram_store_align16 patch_store_u16
   store_u16_metadata vram, -1, post_write_metadata_vram
 
 execute_store_oam_u16:
+  draw_pending_lines
   translate_region 7, patch_store_u16, oam_ram, 0x3FE
   lui $1, %hi(oam_update)         # write non-zero to oam_update (delay)
   sw $1, %lo(oam_update)($1)      # cheap, but the address is non-zero
@@ -2873,16 +2914,19 @@ execute_store_io_u32:
   addiu $17, $17, -1              # waitstate cycles (delay)
 
 execute_store_palette_u32:
+  draw_pending_lines
   translate_region 5, patch_store_u32, palette_ram, 0x3FC
   lui $1, %hi(palette_update)     # tell video.c that the palette changed
   sw $1, %lo(palette_update)($1)  # cheap, but the address is non-zero
   store_u32 palette_ram, -2
 
 execute_store_vram_u32:
+  draw_pending_lines
   translate_region_vram_store_align32 patch_store_u32
   store_u32_metadata vram, -2, post_write_metadata_vram
 
 execute_store_oam_u32:
+  draw_pending_lines
   translate_region 7, patch_store_u32, oam_ram, 0x3FC
   lui $1, %hi(oam_update)         # write non-zero to oam_update
   sw $1, %lo(oam_update)($1)      # cheap, but the address is non-zero
@@ -2977,16 +3021,19 @@ execute_store_io_u32a:
   restore_registers_1             # restore registers 2/2
 
 execute_store_palette_u32a:
+  draw_pending_lines
   translate_region 5, patch_store_u32a, palette_ram, 0x3FC
   lui $1, %hi(palette_update)     # tell video.c that the palette changed
   sw $1, %lo(palette_update)($1)  # cheap, but the address is non-zero
   store_u32a palette_ram, -2
 
 execute_store_vram_u32a:
+  draw_pending_lines
   translate_region_vram_store_align32 patch_store_u32a
   store_u32a vram, -2
 
 execute_store_oam_u32a:
+  draw_pending_lines
   translate_region 7, patch_store_u32a, oam_ram, 0x3FC
   lui $1, %hi(oam_update)         # write non-zero to oam_update
   sw $1, %lo(oam_update)($1)      # cheap, but the address is non-zero
