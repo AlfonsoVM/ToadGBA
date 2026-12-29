@@ -161,6 +161,7 @@ static int callback_thread(SceSize args, void *argp);
 static void vblank_interrupt_handler(u32 sub, u32 *parg);
 
 static void synchronize(void);
+static void clear_old_text(void);
 static void psp_sleep_loop(void);
 
 #define scePowerSetClockFrequency371  scePower_EBD177D6
@@ -402,6 +403,7 @@ u32 update_gba(void)
             continue;
 
           if (!skip_next_frame) {
+            clear_old_text();
             (*update_screen)();
           }
 
@@ -541,6 +543,30 @@ static void vblank_interrupt_handler(u32 sub, u32 *parg)
   vblank_count++;
 }
 
+// The FPS and the fast forward mark can be outside of the game image, where nothing is
+// drawn over them. Clear them when they change, in both frame buffers.
+
+static void clear_old_text(void)
+{
+  static u32 last_text = 0;
+  static u32 frames_to_clear = 0;
+  u32 text = ((psp_fps_debug != 0) ? 0x01 : 0) | ((synchronize_flag == 0) ? 0x02 : 0);
+
+  if (text != last_text)
+  {
+    last_text = text;
+    frames_to_clear = 2;
+  }
+
+  if (frames_to_clear != 0)
+  {
+    frames_to_clear--;
+    print_string("            ", 0, 0, COLOR15_BLACK, COLOR15_BLACK);
+    print_string("            ", 0, 12, COLOR15_BLACK, COLOR15_BLACK);
+  }
+}
+
+
 static void synchronize(void)
 {
   static s32 fps = 60;
@@ -585,7 +611,7 @@ static void synchronize(void)
     if (psp_fps_debug != 0)
     {
       char print_buffer[80];
-      sprintf(print_buffer, "%02ld(%02ld)",
+      sprintf(print_buffer, "%02ld(%02ld) ",
               (long)fps, (long)frames_drawn);
       print_string(print_buffer, 0, 0, COLOR15_WHITE, COLOR15_BLACK);
     }
