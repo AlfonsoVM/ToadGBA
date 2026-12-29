@@ -2833,9 +2833,6 @@ execute_store_oam_u16:
 execute_store_rtc_u16:
   rtc_store 8, patch_store_u16
 
-execute_store_ignore9_u16:
-  ignore_region 9, patch_store_u16
-
 execute_store_ignoreA_u16:
   ignore_region 10, patch_store_u16
 
@@ -2865,7 +2862,7 @@ store_u16_ftable:
   .long execute_store_vram_u16    # 0x06 VRAM
   .long execute_store_oam_u16     # 0x07 OAM RAM
   .long execute_store_rtc_u16     # 0x08 gamepak
-  .long execute_store_ignore9_u16 # 0x09 gamepak
+  .long execute_store_sram_bank_u16 # 0x09 gamepak, SRAM bank of flash cartridges
   .long execute_store_ignoreA_u16 # 0x0A gamepak
   .long execute_store_ignoreB_u16 # 0x0B gamepak
   .long execute_store_ignoreC_u16 # 0x0C gamepak
@@ -3717,6 +3714,23 @@ iac_loop:
   jr $ra                          # return
   nop
 
+# SRAM bank of the flash cartridges, for ROMs that were patched to save in them
+
+execute_store_sram_bank_u16:
+  region_check 9, patch_store_u16
+  sw $ra, REG_SAVE($16)           # save the return address (delay)
+
+  save_registers_0                # save registers 1/2
+  jal write_sram_bank             # store value out
+  save_registers_1                # save registers 2/2 (delay)
+
+  addiu $17, $17, -1              # waitstate cycles
+
+  lw $ra, REG_SAVE($16)           # restore return address
+  restore_registers_0             # restore registers 1/2
+  jr $ra                          # return
+  restore_registers_1             # restore registers 2/2 (delay)
+
 memory_map_read:
   .space 0x8000
 
@@ -3725,4 +3739,3 @@ reg:
 
 memory_map_write:
   .space 0x8000
-
