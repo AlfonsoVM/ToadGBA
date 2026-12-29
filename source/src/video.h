@@ -66,6 +66,10 @@
 #define X_POS_CENTER  (-1)
 
 
+// Oldest frame of the other kind to blend with, before skipping a frame to get a new one
+#define FRAME_BLEND_MAX_AGE 3
+
+u32 frame_blend_is_active(void);
 void update_scanline(void);
 extern void (*update_screen)(void);
 

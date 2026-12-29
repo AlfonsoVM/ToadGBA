@@ -24,6 +24,7 @@
 
 #define GPSP_CONFIG_FILENAME  "toadgba.cfg"
 #define FRAME_BLEND_CONFIG_ON 0x10
+#define FRAME_BLEND_CONFIG_AUTO 0x20
 #define GPSP_CONFIG_NUM       (34 + 16) // [0..33] options, [34..49] gamepad (moved: was buggy at 25+i overlapping brightness..grid)
 #define GPSP_GAME_CONFIG_NUM  (7 + 16)
 
@@ -2263,7 +2264,7 @@ u32 menu(void)
 
     STRING_SELECTION_OPTION(NULL, MSG[MSG_VIDEO_GRID], ((const char*[]){"Off","Subtle","Full GBA"}), &option_grid, GRID_MAX + 1, MSG_HELP_VIDEO_GRID, 10),
 
-    {NULL, NULL, NULL, "Frame Blending  : %s", (void*)on_off_options, &option_frame_blend, 2, 0, 11, STRING_SELECTION_OPTION},
+    {NULL, NULL, NULL, "Frame Blending  : %s", (void*)((const char*[]){"Off","On","Auto"}), &option_frame_blend, 3, 0, 11, STRING_SELECTION_OPTION},
 
     NUMERIC_SELECTION_OPTION(NULL, MSG[MSG_VIDEO_COLOR_R], &option_color_r, COLOR_RGB_MAX + 1, MSG_HELP_VIDEO_COLOR_RGB, 12),
 
@@ -3210,7 +3211,8 @@ s32 save_config_file(void)
     file_options[26]  = option_contrast;
     file_options[27]  = option_saturation;
     file_options[28]  = option_colortemp;
-    file_options[29]  = option_frame_blend ? FRAME_BLEND_CONFIG_ON : 0; // was sharpness
+    file_options[29]  = (option_frame_blend == 2) ? FRAME_BLEND_CONFIG_AUTO :
+                        (option_frame_blend == 1) ? FRAME_BLEND_CONFIG_ON : 0; // was sharpness
     file_options[30]  = option_grid;
     file_options[31]  = option_color_r;
     file_options[32]  = option_color_g;
@@ -3355,7 +3357,8 @@ s32 load_config_file(void)
       option_saturation = file_options[27] % (SATURATION_MAX + 1);
       option_colortemp  = file_options[28] % (COLORTEMP_MAX  + 1);
       // Slot 29 held the sharpness in old versions, so only accept our own value
-      option_frame_blend = (file_options[29] == FRAME_BLEND_CONFIG_ON);
+      option_frame_blend = (file_options[29] == FRAME_BLEND_CONFIG_AUTO) ? 2 :
+                           (file_options[29] == FRAME_BLEND_CONFIG_ON);
       option_grid       = file_options[30] % (GRID_MAX       + 1);
       option_color_r    = file_options[31] % (COLOR_RGB_MAX  + 1);
       option_color_g    = file_options[32] % (COLOR_RGB_MAX  + 1);

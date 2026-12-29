@@ -73,7 +73,10 @@ u32 option_contrast   = CONTRAST_DEFAULT;
 u32 option_saturation = SATURATION_DEFAULT;
 u32 option_colortemp  = COLORTEMP_DEFAULT;
 u32 option_grid       = GRID_DEFAULT;
-u32 option_frame_blend = 0;  // 0 = off, 1 = on
+u32 option_frame_blend = 0;  // 0 = off, 1 = on, 2 = auto (only if the game flickers)
+
+// Number of the GBA frame that is being emulated, drawn or not
+u32 emulated_frame = 0;
 u32 option_color_r    = COLOR_RGB_DEFAULT;
 u32 option_color_g    = COLOR_RGB_DEFAULT;
 u32 option_color_b    = COLOR_RGB_DEFAULT;
@@ -690,22 +693,30 @@ static void synchronize(void)
       skip_next_frame = 1;
   }
 
-  // Frame blending averages the last two frames drawn. The games that need it
-  // alternate two images, so those frames must be one of each kind: skip frames in
-  // pairs, or both would be the same image and the flicker would come back.
+  // The games that need frame blending alternate two images, so each frame drawn is
+  // averaged with the last one of the other kind, odd or even. If only frames of the
+  // same kind are being drawn that one gets old, and moving things look double: then
+  // skip one more frame to change to the other kind.
   // Manual frameskip is regular already, and is left as the user set it.
-  static u32 skipped_in_a_row = 0;
-  if ((option_frame_blend != 0) && (synchronize_flag != 0) &&
-      (used_frameskip_type == FRAMESKIP_AUTO || used_frameskip_type == FRAMESKIP_SMART))
-  {
-    if ((skip_next_frame == 0) && ((skipped_in_a_row & 1) != 0))
-      skip_next_frame = 1;
+  static u32 last_drawn[2];
+  static u32 last_drawn_kind = 0;
+  u32 next_kind;
 
-    skipped_in_a_row = (skip_next_frame != 0) ? skipped_in_a_row + 1 : 0;
-  }
-  else
+  emulated_frame++;
+  next_kind = emulated_frame & 1;
+
+  if ((skip_next_frame == 0) && (synchronize_flag != 0) && (frame_blend_is_active() != 0) &&
+      (used_frameskip_type == FRAMESKIP_AUTO || used_frameskip_type == FRAMESKIP_SMART) &&
+      (next_kind == last_drawn_kind) &&
+      ((emulated_frame - last_drawn[next_kind ^ 1]) > FRAME_BLEND_MAX_AGE))
   {
-    skipped_in_a_row = 0;
+    skip_next_frame = 1;
+  }
+
+  if (skip_next_frame == 0)
+  {
+    last_drawn[next_kind] = emulated_frame;
+    last_drawn_kind = next_kind;
   }
 
   interval_skipped_frames += skip_next_frame;

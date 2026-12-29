@@ -90,9 +90,8 @@ static u16 *scale2x_buffer = (u16 *)(0x4000000 + (PSP_FRAME_SIZE * 2) + (256 * 2
 // screen_texture, but only the 160 lines in use.
 #define BLEND_SIZE              (GBA_LINE_SIZE * GBA_SCREEN_HEIGHT * 2)
 #define BLEND_MIX_VRAM_OFFSET   (SCALE2X_VRAM_OFFSET + SCALE2X_LINE_SIZE * SCALE2X_H * 2)
-#define BLEND_LAST_VRAM_OFFSET  (BLEND_MIX_VRAM_OFFSET + BLEND_SIZE)
+#define BLEND_LAST_VRAM_OFFSET  (BLEND_MIX_VRAM_OFFSET + BLEND_SIZE) // even frames, then odd ones
 static u16 *blend_mix_texture  = (u16 *)(0x4000000 + BLEND_MIX_VRAM_OFFSET);
-static u16 *blend_last_texture = (u16 *)(0x4000000 + BLEND_LAST_VRAM_OFFSET);
 
 // Grid filter — simulates GBA LCD pixel grid
 // 0=off, 1=subtle (horizontal lines only), 2=full grid (GBA-accurate)
@@ -4461,17 +4460,97 @@ static void draw_gba_texture(u16 *texture)
   sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, VERTEX_COUNT, 0, v);
 }
 
-// Frame blending: average this frame with the last one drawn, like the slow LCD of
-// the GBA did. Some games alternate two images every frame counting on that.
-// Everything is done by the GE. Returns the texture to show.
+// Look for games that alternate two images: points of the screen that have one color
+// in the odd frames and another one in the even frames, for the last four frames.
+// Moving things change every time, and still ones never do.
+
+#define FLICKER_COLUMNS    16
+#define FLICKER_ROWS       20
+#define FLICKER_POINTS     (FLICKER_COLUMNS * FLICKER_ROWS)
+#define FLICKER_MIN_POINTS 6    // to say that a frame flickers
+#define FLICKER_FRAMES     9    // frames kept
+
+static u8 flicker_found = 0;
+
+static void detect_flicker(void)
+{
+  static u16 points[FLICKER_FRAMES][FLICKER_POINTS];
+  static u32 points_frame[FLICKER_FRAMES];
+  static u32 flicker_count = 0, calm_count = 0;
+  u16 *current, *before[3];
+  u32 before_count = 0;
+  u32 x, y, i, count = 0;
+
+  // Find the last three frames drawn of alternate kinds: other, same, other
+  for (i = 1; (i < FLICKER_FRAMES) && (before_count < 3); i++)
+  {
+    u32 frame = emulated_frame - i;
+
+    if ((points_frame[frame % FLICKER_FRAMES] == frame) && ((i & 1) != (before_count & 1)))
+      before[before_count++] = points[frame % FLICKER_FRAMES];
+  }
+
+  current = points[emulated_frame % FLICKER_FRAMES];
+  points_frame[emulated_frame % FLICKER_FRAMES] = emulated_frame;
+
+  for (y = 0, i = 0; y < FLICKER_ROWS; y++)
+  {
+    u16 *line = screen_texture + (((y * 8) + ((y * 3) & 0x07)) * GBA_LINE_SIZE);
+
+    for (x = 0; x < FLICKER_COLUMNS; x++, i++)
+      current[i] = line[(x * 15) + ((y * 7) % 15)];
+  }
+
+  // Too many frames were skipped, there is nothing to compare with
+  if (before_count < 3)
+    return;
+
+  for (i = 0; i < FLICKER_POINTS; i++)
+  {
+    if ((current[i] == before[1][i]) && (current[i] != before[0][i]) && (before[0][i] == before[2][i]))
+      count++;
+  }
+
+  if (count >= FLICKER_MIN_POINTS)
+  {
+    calm_count = 0;
+    if (++flicker_count >= 4)
+      flicker_found = 1;
+  }
+  else
+  {
+    calm_count++;
+    if (calm_count >= 8)
+    {
+      flicker_count = 0;
+      if (calm_count >= 60)
+        flicker_found = 0;
+    }
+  }
+}
+
+u32 frame_blend_is_active(void)
+{
+  return (option_frame_blend == 1) || ((option_frame_blend == 2) && (flicker_found != 0));
+}
+
+// Frame blending: average this frame with the last one drawn of the other kind, odd or
+// even, like the slow LCD of the GBA did. Some games alternate two images every frame
+// counting on that. Everything is done by the GE. Returns the texture to show.
 
 static u16 *blend_frames(void)
 {
-  static u8 last_is_valid = 0;
+  static u32 last_frame[2];
+  static u8 last_is_valid[2] = { 0, 0 };
+  u32 kind = emulated_frame & 1;
+  u32 other_kind = kind ^ 1;
 
-  if (option_frame_blend == 0)
+  if (option_frame_blend == 2)
+    detect_flicker();
+
+  if (frame_blend_is_active() == 0)
   {
-    last_is_valid = 0;
+    last_is_valid[0] = last_is_valid[1] = 0;
     return screen_texture;
   }
 
@@ -4483,17 +4562,18 @@ static u16 *blend_frames(void)
   sceGuDrawBuffer(GU_PSM_5551, (void *)BLEND_MIX_VRAM_OFFSET, GBA_LINE_SIZE);
   draw_gba_texture(screen_texture);
 
-  if (last_is_valid != 0)
+  // After a pause, the other frame is too old
+  if ((last_is_valid[other_kind] != 0) && ((emulated_frame - last_frame[other_kind]) <= (FRAME_BLEND_MAX_AGE * 3)))
   {
     sceGuEnable(GU_BLEND);
     sceGuBlendFunc(GU_ADD, GU_FIX, GU_FIX, 0x00808080u, 0x00808080u);
-    draw_gba_texture(blend_last_texture);
+    draw_gba_texture((u16 *)(0x4000000 + BLEND_LAST_VRAM_OFFSET + (other_kind * BLEND_SIZE)));
     sceGuDisable(GU_BLEND);
     sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
   }
 
-  // Keep this frame for the next one
-  sceGuDrawBuffer(GU_PSM_5551, (void *)BLEND_LAST_VRAM_OFFSET, GBA_LINE_SIZE);
+  // Keep this frame for the next ones
+  sceGuDrawBuffer(GU_PSM_5551, (void *)(BLEND_LAST_VRAM_OFFSET + (kind * BLEND_SIZE)), GBA_LINE_SIZE);
   draw_gba_texture(screen_texture);
 
   sceGuDrawBuffer(GU_PSM_5551, draw_frame, PSP_LINE_SIZE);
@@ -4504,7 +4584,8 @@ static u16 *blend_frames(void)
   sceGuFinish();
   sceGuSync(0, GU_SYNC_FINISH);
 
-  last_is_valid = 1;
+  last_is_valid[kind] = 1;
+  last_frame[kind] = emulated_frame;
   return blend_mix_texture;
 }
 
