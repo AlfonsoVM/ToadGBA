@@ -3248,6 +3248,76 @@ static s32 BinarySearch(u32 *Array, u32 Value, s32 Size)
     return -1;
 }
 
+// Many games wait for an interrupt with a small loop that reads a variable until it changes.
+// If every turn of a loop does the same while the memory does not change, the time until the
+// next event can be skipped. That is when it only reads memory and works with registers, and
+// it does not use any value of the last turn.
+
+#define IDLE_LOOP_MAX_SIZE  (6 * 2)
+
+static u32 is_idle_loop(const u16 *opcodes, u32 block_start, u32 loop_start, u32 branch_pc)
+{
+  u32 written = 0;          // In this turn
+  u32 read_before = 0;      // Before writing them in this turn
+  u32 pc;
+
+  if ((loop_start < block_start) || (loop_start > branch_pc) || ((branch_pc - loop_start) > IDLE_LOOP_MAX_SIZE))
+    return 0;
+
+  // It has to end with a conditional branch, or B
+  {
+    u32 opcode = opcodes[(branch_pc - block_start) >> 1];
+
+    if (!((opcode >= 0xD000) && (opcode < 0xDE00)) && !((opcode >= 0xE000) && (opcode < 0xE800)))
+      return 0;
+  }
+
+  for (pc = loop_start; pc < branch_pc; pc += 2)
+  {
+    u32 opcode = opcodes[(pc - block_start) >> 1];
+    u32 rd = 1 << (opcode & 0x07);
+    u32 rs = 1 << ((opcode >> 3) & 0x07);
+    u32 rn = 1 << ((opcode >> 6) & 0x07);
+    u32 rd8 = 1 << ((opcode >> 8) & 0x07);
+    u32 reads, writes;
+
+    if (opcode < 0x1800)                                                 // LSL, LSR, ASR rd, rs, imm
+      reads = rs, writes = rd;
+    else if (opcode < 0x1C00)                                            // ADD, SUB rd, rs, rn
+      reads = rs | rn, writes = rd;
+    else if (opcode < 0x2000)                                            // ADD, SUB rd, rs, imm
+      reads = rs, writes = rd;
+    else if (opcode < 0x2800)                                            // MOV rd, imm
+      reads = 0, writes = rd8;
+    else if (opcode < 0x3000)                                            // CMP rd, imm
+      reads = rd8, writes = 0;
+    else if (opcode < 0x4000)                                            // ADD, SUB rd, imm
+      reads = rd8, writes = rd8;
+    else if ((opcode & 0xFF80) == 0x4000)                                // AND, EOR rd, rs
+      reads = rd | rs, writes = rd;
+    else if (((opcode & 0xFFC0) == 0x4200) || ((opcode & 0xFFC0) == 0x4280)) // TST, CMP rd, rs
+      reads = rd | rs, writes = 0;
+    else if ((opcode >= 0x4800) && (opcode < 0x5000))                    // LDR rd, [pc, imm]
+      reads = 0, writes = rd8;
+    else if ((opcode >= 0x9800) && (opcode < 0xA000))                    // LDR rd, [sp, imm]
+      reads = 0, writes = rd8;
+    else if ((opcode >= 0xD000) && (opcode < 0xDE00) &&                  // Conditional branch out of the loop
+     ((pc + 4 + ((s32)(opcode << 24) >> 23)) > branch_pc) && ((opcode & 0x80) == 0))
+      reads = 0, writes = 0;
+    else if ((opcode >= 0x5600) && (opcode < 0x6000)) // LDRSB, LDR, LDRH, LDRB, LDRSH rd, [rs, rn]
+      reads = rs | rn, writes = rd;
+    else if (((opcode & 0xE800) == 0x6800) || ((opcode & 0xF800) == 0x8800)) // LDR, LDRB, LDRH rd, [rs, imm]
+      reads = rs, writes = rd;
+    else
+      return 0;
+
+    read_before |= reads & ~written;
+    written |= writes;
+  }
+
+  return (read_before & written) == 0;
+}
+
 // Some games jump to many different places of the same unrolled loop in RAM. With a block
 // from each one to the end of the loop, the cache for RAM is full several times per second.
 // When that happens, the ARM blocks end at every 256 bytes, so all of them share the rest.

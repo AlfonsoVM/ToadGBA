@@ -4595,6 +4595,23 @@ static inline u32 delay_enabled_bg(u32 enabled, u32 line, u32 video_mode)
   return delay_changed_bg(enabled, video_mode);
 }
 
+static u32 is_window_0_whole_line(void)
+{
+  const u32 x = pIO_REG(REG_WIN0H);
+  const u32 y1 = pIO_REG(REG_WIN0V) >> 8;
+  const u32 y2 = pIO_REG(REG_WIN0V) & 0xFF;
+  const u32 line = pIO_REG(REG_VCOUNT);
+
+  // From 0 to 240 or more, see window_coords()
+  if ((x < 240) || (x > 0xFF) || (y1 > 227))
+    return 0;
+
+  if (y1 > y2)
+    return (line < y2) || (line >= y1);
+
+  return ((line >= y1) && (line < y2)) || (y2 > 227);
+}
+
 static void render_scanline(void)
 {
   u16 dispcnt = pIO_REG(REG_DISPCNT);
@@ -4621,6 +4638,17 @@ static void render_scanline(void)
   }
 
   dispcnt = (dispcnt & 0xF0FF) | (delay_enabled_bg(dispcnt >> 8, pIO_REG(REG_VCOUNT), video_mode) << 8);
+
+  // Many games leave a window over the whole screen. Then it only turns layers off, and it
+  // is faster to draw the line without windows.
+  if (((dispcnt & 0x2000) != 0) && (video_mode < 3) && (is_window_0_whole_line() != 0))
+  {
+    const u32 enable = pIO_REG(REG_WININ) & 0x3F;
+
+    if (((enable & 0x20) != 0) || ((pIO_REG(REG_BLDCNT) & 0x00C0) == 0))
+      dispcnt &= 0x00FF | ((enable & 0x1F) << 8);
+  }
+
   order_layers((dispcnt >> 8) & active_layers[video_mode]);
 
   // If the screen is in in forced blank draw pure white.
