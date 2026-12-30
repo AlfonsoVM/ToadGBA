@@ -41,6 +41,7 @@
     [MSG_HELP_SYSTEM] = "Idioma, carpetas, capturas y opciones\nde fábrica.",
     [MSG_HELP_RESET] = "Apagar y encender el juego. Lo que no\nhayas guardado se pierde.",
     [MSG_HELP_QUIT] = "Guardar las opciones y volver al menú\nde la PSP.",
+    [MSG_PICTURE_SCOPE] = "Ajustes para : %s",
     [MSG_PICTURE_PRESET] = "Ajuste rápido : %s",
     [MSG_PICTURE_SIZE] = "Tamaño : %s",
     [MSG_PICTURE_ZOOM] = "Ajustar tamaño : %d%%",
@@ -57,6 +58,14 @@
     [MSG_BALANCE_RED] = "Rojo : %s",
     [MSG_BALANCE_GREEN] = "Verde : %s",
     [MSG_BALANCE_BLUE] = "Azul : %s",
+    [MSG_HELP_SCOPE] =
+      "Lo que cambies aquí vale para todos\n"
+      "los juegos, menos los que tengan sus\n"
+      "propios ajustes.",
+    [MSG_HELP_SCOPE_GAME] =
+      "Este juego tiene su tamaño, filtro y\n"
+      "colores. Lo que cambies aquí es solo\n"
+      "para él.",
     [MSG_HELP_PRESET] = 
       "Filtro, rejilla, mezcla y color de una\n"
       "vez. Luego los puedes cambiar.",
@@ -109,6 +118,8 @@
     [MSG_HELP_BALANCE] = 
       "0 es lo normal. Más o menos de cada\n"
       "color.",
+    [MSG_SCOPE_ALL] = "Todos",
+    [MSG_SCOPE_GAME] = "Este juego",
     [MSG_PRESET_CUSTOM] = "A medida",
     [MSG_PRESET_CLEAN] = "Nítido",
     [MSG_PRESET_GBA] = "GBA",
