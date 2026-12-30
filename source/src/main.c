@@ -80,6 +80,11 @@ u32 fast_forward_speed = 0;  // 0 = 1x (off), 1 = 2x, 2 = 3x
 u32 real_frame_count = 0;
 u32 virtual_frame_count = 0;
 
+// When the emulation of this frame started, after all the waits
+static u64 frame_start_us = 0;
+// What the last frame waited for the GE, that does not depend on the CPU
+static u32 ge_wait_us = 0;
+
 
 typedef enum
 {
@@ -434,10 +439,16 @@ u32 update_gba(void)
 
           u32 draw_this_frame = skip_next_frame ^ 0x01;
 
+          const u64 ge_start_us = ticker();
           finish_screen();
+          ge_wait_us = (u32)(ticker() - ge_start_us);
 
           synchronize();
           synchronize_sound();
+
+          // The time spent waiting for the vblank or for the sound is not work. It was
+          // seen as a slow frame, that made the clock go up and Smart skip an image.
+          frame_start_us = ticker();
 
           __draw_volume_status(draw_this_frame);
 
@@ -616,85 +627,119 @@ static void clear_old_text(void)
 }
 
 
-// The automatic clock. The frames that finish early do not need all the speed. It goes down
-// one step when all the frames of a while would have finished in time with it, and goes back
-// to the maximum as soon as one of them does not. Only the divider of the CPU changes: the
-// bus, the RAM and the GE are always at the maximum.
+// The automatic clock. It goes down one step when the frames of a while would have finished
+// in time with it, and goes up when several of them do not. One slow frame alone is normal
+// and is not a reason to change. Only the divider of the CPU changes: the bus, the RAM and
+// the GE are always at the maximum.
 
-#define AUTO_CLOCK_STEPS      4
-#define AUTO_CLOCK_GOOD_US    13000   // of the 16667 of a frame
-#define AUTO_CLOCK_LATE_US    15200
-#define AUTO_CLOCK_MIN_FRAMES 60
-#define AUTO_CLOCK_MAX_FRAMES 1920
+#define AUTO_CLOCK_STEPS     4
+#define AUTO_CLOCK_GOOD_US   14000   // of the 16667 of a frame
+#define AUTO_CLOCK_LATE_US   16200
+#define AUTO_CLOCK_WINDOW    60      // frames
+#define AUTO_CLOCK_MAX_LATE  3       // in a window
+#define AUTO_CLOCK_MAX_SLOW  2
+#define AUTO_CLOCK_SETTLE    4       // frames after a change, that takes some time itself
+#define AUTO_CLOCK_MAX_WAIT  8       // windows
 
 static const u16 auto_clock_mhz[AUTO_CLOCK_STEPS] = { 333, 266, 222, 166 };
 static u32 auto_clock_step = 0;
+static u32 auto_clock_settle = 0;
 static u32 auto_clock_frames = 0;
-static u32 auto_clock_wait = AUTO_CLOCK_MIN_FRAMES;
-static u32 auto_clock_longest = 0;
+static u32 auto_clock_late = 0;
+static u32 auto_clock_slow = 0;
+static u32 auto_clock_good = 0;      // good windows in a row
+static u32 auto_clock_wait = 1;      // the ones that are needed to go down
+
+static void clear_auto_clock_window(void)
+{
+  auto_clock_frames = 0;
+  auto_clock_late = 0;
+  auto_clock_slow = 0;
+}
 
 static void set_auto_clock_step(u32 step)
 {
   auto_clock_step = step;
-  auto_clock_frames = 0;
-  auto_clock_longest = 0;
+  auto_clock_settle = AUTO_CLOCK_SETTLE;
+  auto_clock_good = 0;
+  clear_auto_clock_window();
 
   if (__scePowerSetClockFrequency != NULL)
     (*__scePowerSetClockFrequency)(333, auto_clock_mhz[step], 166);
 }
 
+// The time of a frame in another step. It is less than this, because the RAM is as fast
+// as before.
+
+static u32 get_auto_clock_time(u32 work_us, u32 step)
+{
+  return ((work_us * auto_clock_mhz[auto_clock_step]) / auto_clock_mhz[step]) + ge_wait_us;
+}
+
 static void update_auto_clock(u32 frame_us, u32 is_late)
 {
-  // Forget the last mistakes little by little
-  static u32 good_frames = 0;
+  static u32 calm_windows = 0;
+  const u32 work_us = (frame_us > ge_wait_us) ? (frame_us - ge_wait_us) : 0;
+
+  if (auto_clock_settle != 0)
+  {
+    auto_clock_settle--;
+    return;
+  }
 
   if ((is_late != 0) || (frame_us > AUTO_CLOCK_LATE_US))
+    auto_clock_late++;
+
+  if ((auto_clock_step < (AUTO_CLOCK_STEPS - 1)) &&
+      (get_auto_clock_time(work_us, auto_clock_step + 1) > AUTO_CLOCK_GOOD_US))
+    auto_clock_slow++;
+
+  if (auto_clock_late >= AUTO_CLOCK_MAX_LATE)
   {
-    good_frames = 0;
+    calm_windows = 0;
 
     if (auto_clock_step != 0)
     {
-      set_auto_clock_step(0);
-      auto_clock_wait = LIMIT_MAX(auto_clock_wait * 2, AUTO_CLOCK_MAX_FRAMES);
+      u32 step = auto_clock_step - 1;
+
+      while ((step != 0) && (get_auto_clock_time(work_us, step) > AUTO_CLOCK_GOOD_US))
+        step--;
+
+      set_auto_clock_step(step);
+      auto_clock_wait = LIMIT_MAX(auto_clock_wait * 2, AUTO_CLOCK_MAX_WAIT);
+    }
+    else
+    {
+      auto_clock_good = 0;
+      clear_auto_clock_window();
     }
 
-    auto_clock_frames = 0;
-    auto_clock_longest = 0;
     return;
   }
 
-  if ((++good_frames >= 3600) && (auto_clock_wait > AUTO_CLOCK_MIN_FRAMES))
+  if (++auto_clock_frames < AUTO_CLOCK_WINDOW)
+    return;
+
+  // Forget the last mistakes little by little
+  if ((++calm_windows >= 10) && (auto_clock_wait > 1))
   {
-    good_frames = 0;
+    calm_windows = 0;
     auto_clock_wait >>= 1;
   }
 
-  if (frame_us > auto_clock_longest)
-    auto_clock_longest = frame_us;
+  auto_clock_good = (auto_clock_slow <= AUTO_CLOCK_MAX_SLOW) ? (auto_clock_good + 1) : 0;
 
-  if (++auto_clock_frames < auto_clock_wait)
-    return;
-
-  // It is less than this, because the RAM is as fast as before
-  if ((auto_clock_step < (AUTO_CLOCK_STEPS - 1)) &&
-      (((auto_clock_longest * auto_clock_mhz[auto_clock_step]) / auto_clock_mhz[auto_clock_step + 1]) < AUTO_CLOCK_GOOD_US))
-  {
+  if ((auto_clock_step < (AUTO_CLOCK_STEPS - 1)) && (auto_clock_good >= auto_clock_wait))
     set_auto_clock_step(auto_clock_step + 1);
-  }
-
-  auto_clock_frames = 0;
-  auto_clock_longest = 0;
+  else
+    clear_auto_clock_window();
 }
 
 static void synchronize(void)
 {
   static s32 fps = 60;
   static s32 frames_drawn = 60;
-  // Timestamp recorded at the end of each synchronize() call (after any
-  // vblank wait), used to measure pure GBA frame computation time.
-  static u64 last_sync_end_us = 0;
-
-  // Measure now, before any vblank wait, so that (now_us - last_sync_end_us)
+  // Measure now, before any vblank wait, so that (now_us - frame_start_us)
   // equals the time spent in actual GBA emulation for this frame.
   u64 now_us = ticker();
 
@@ -765,10 +810,13 @@ static void synchronize(void)
     used_frameskip_value = fast_forward_speed + 1;
   }
 
-  if ((option_clock_speed == PSP_CLOCK_AUTO) && (last_sync_end_us != 0))
+  if ((option_clock_speed == PSP_CLOCK_AUTO) && (frame_start_us != 0))
   {
     // With fast forward all the speed is needed
-    update_auto_clock((u32)(now_us - last_sync_end_us), (synchronize_flag == 0) || (real_frame_count > virtual_frame_count));
+    if (synchronize_flag != 0)
+      update_auto_clock((u32)(now_us - frame_start_us), real_frame_count > virtual_frame_count);
+    else if (auto_clock_step != 0)
+      set_auto_clock_step(0);
   }
 
   skip_next_frame = 0;
@@ -820,9 +868,9 @@ static void synchronize(void)
   //   - If the reactive already fired this frame (real > virtual), debt is
   //     reset so the predictive doesn't pile on immediately afterwards.
   static s64 smart_debt_us = 0;
-  if (used_frameskip_type == FRAMESKIP_SMART && last_sync_end_us != 0)
+  if (used_frameskip_type == FRAMESKIP_SMART && frame_start_us != 0)
   {
-    smart_debt_us += (s64)(now_us - last_sync_end_us) - 16667LL;
+    smart_debt_us += (s64)(now_us - frame_start_us) - 16667LL;
     // Cap credit at one frame so a stretch of fast frames doesn't suppress
     // the predictive for an unreasonably long time afterwards.
     if (smart_debt_us < -16667LL)
@@ -842,10 +890,6 @@ static void synchronize(void)
       smart_debt_us -= 16667LL;
     }
   }
-
-  // Record end-of-sync time AFTER any vblank wait so that next frame's
-  // compute-time measurement excludes idle time spent waiting for vsync.
-  last_sync_end_us = ticker();
 
   if (used_frameskip_type == FRAMESKIP_MANUAL)
   {
@@ -1435,7 +1479,7 @@ int set_cpu_clock(u32 psp_clock)
 
   if (psp_clock == PSP_CLOCK_AUTO)
   {
-    auto_clock_wait = AUTO_CLOCK_MIN_FRAMES;
+    auto_clock_wait = 1;
     set_auto_clock_step(0);
     return 0;
   }
