@@ -363,6 +363,7 @@ static u32 evict_gamepak_page(void);
 
 char backup_id[16];
 static void load_backup_id(void);
+static void detect_eeprom_size(u32 length);
 
 char backup_filename[MAX_FILE];
 static u32 save_backup(char *name);
@@ -1520,8 +1521,8 @@ static void waitstate_control(u32 value)
       dma3->length_type = (value >> 10) & 0x01;                               \
       dma3->length = (length == 0) ? 0x10000 : length;                        \
                                                                               \
-      if (((dma3->dest_address >> 24) == 0x0D) && (length == 17))             \
-        eeprom_size = EEPROM_8_KBYTE;                                         \
+      if ((dma3->dest_address >> 24) == 0x0D)                                 \
+        detect_eeprom_size(length);                                           \
                                                                               \
       if (dma3->start_type == DMA_START_IMMEDIATELY)                          \
         return dma_transfer(dma + 3);                                         \
@@ -2025,8 +2026,27 @@ CPU_ALERT_TYPE write_io_register32(u32 address, u32 value)
 }
 
 
-// EEPROM is 512 bytes by default; it is autodetecte as 8KB if
-// 14bit address DMAs are made (this is done in the DMA handler).
+// EEPROM is 512 bytes by default. The length of the DMAs (this is called by the DMA
+// handler) tells the size of its addresses: 6 bits with 512 bytes and 14 with 8 KB. The
+// size of the file is not enough, other emulators always save 8 KB.
+
+static void detect_eeprom_size(u32 length)
+{
+  switch (length)
+  {
+    // Read, write
+    case 9:
+    case 73:
+      eeprom_size = EEPROM_512_BYTE;
+      break;
+
+    case 17:
+    case 81:
+      eeprom_size = EEPROM_8_KBYTE;
+      break;
+  }
+}
+
 
 CPU_ALERT_TYPE write_eeprom(u32 address, u32 value)
 {
@@ -3315,7 +3335,11 @@ s32 load_backup(char *name)
 
   if (FILE_CHECK_VALID(backup_file))
   {
-    u32 backup_size = file_length(backup_path);
+    // Other emulators add 16 bytes at the end of the ones with a clock
+    u32 backup_size = file_length(backup_path) & ~0x10;
+
+    if (backup_size > sizeof(gamepak_backup))
+      backup_size = sizeof(gamepak_backup);
 
     FILE_READ(backup_file, gamepak_backup, backup_size);
     FILE_CLOSE(backup_file);
@@ -3353,9 +3377,17 @@ s32 load_backup(char *name)
           sram_size   = SRAM_SIZE_32KB;
           break;
 
-        // Could be either flash or SRAM, go with flash
+        // Could be either flash or SRAM, go with flash if the game does not say it
         case 0x10000:
-          sram_size  = BACKUP_FLASH;
+          if (backup_type == BACKUP_SRAM)
+          {
+            sram_size = SRAM_SIZE_64KB;
+            break;
+          }
+
+          if (backup_type == BACKUP_NONE)
+            backup_type = BACKUP_FLASH;
+
           flash_size = FLASH_SIZE_64KB;
           flash_device_id = FLASH_DEVICE_PANASONIC_64KB;
           flash_manufacturer_id = FLASH_MANUFACTURER_PANASONIC;
