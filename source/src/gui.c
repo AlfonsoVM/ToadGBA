@@ -580,8 +580,21 @@ static void get_file_info(const FileEntry *entry, u32 is_rom, char *title, char 
   }
 }
 
-// The cover of a game: name.png, next to it or in Imgs. The game can be a path or a file
-// of the current directory.
+// So that nobody has to know its name
+
+void create_cover_folder(void)
+{
+  char path[MAX_PATH + 8];
+
+  sprintf(path, "%s" COVER_FOLDER, dir_roms);
+
+  // It does nothing if the folder is there already
+  sceIoMkdir(path, 0777);
+}
+
+// The cover of a game: name.png, in the folder Imgs that is next to it, next to the game
+// itself, or in the Imgs of the main folder of games. The game can be a path or a file of
+// the current directory.
 
 static u32 load_cover(const char *game, u16 *screen, u32 (*must_stop)(void))
 {
@@ -607,6 +620,12 @@ static u32 load_cover(const char *game, u16 *screen, u32 (*must_stop)(void))
     return result;
 
   sprintf(path, "%.*s.png", (int)(folder_length + name_length), game);
+  result = load_png_image(path, screen, COLOR_BG, must_stop);
+
+  if ((result != 0) || ((strlen(dir_roms) + name_length + 10) > MAX_PATH))
+    return result;
+
+  sprintf(path, "%s" COVER_FOLDER "/%.*s.png", dir_roms, (int)name_length, name);
   return load_png_image(path, screen, COLOR_BG, must_stop);
 }
 
@@ -1980,6 +1999,7 @@ static void run_menu_action(MENU_ACTION action)
 
     case ACTION_DIR_ROMS:
       choose_folder(dir_roms, "rom_directory");
+      create_cover_folder();
       break;
 
     case ACTION_DIR_SAVE:

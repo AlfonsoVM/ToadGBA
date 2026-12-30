@@ -32,6 +32,19 @@ static MODULE_STATE module_state = MODULE_NOT_LOADED;
 static int system_level = -1;
 static u32 is_changed = 0;
 
+// After starting or waking up, the PSP can put its own light a moment later than us
+#define KEEP_TIME    (3 * 1000 * 1000)
+// The light changes little by little
+#define SETTLE_TIME  (1000 * 1000)
+// The PSP has no level below this one, except when the screen is off or saving battery
+#define SYSTEM_MIN   36
+#define WATCH_FRAMES 16
+
+static u32 keep_start;
+static u32 is_keeping = 0;
+static u32 change_start;
+static int seen_level = -1;
+
 static u32 write_module(const char *path)
 {
   const u32 size = backlight_prx_end - backlight_prx;
@@ -120,10 +133,63 @@ u32 update_backlight(void)
   if (module_state != MODULE_READY)
     return 0;
 
+  // What the PSP has now, that can be another one since the last time
+  if (is_changed == 0)
+    system_level = backlight_get_level();
+
   backlight_set_level(get_level(option_backlight));
   is_changed = 1;
+  seen_level = -1;
+  change_start = sceKernelGetSystemTimeLow();
 
   return 1;
+}
+
+void keep_backlight(void)
+{
+  if ((option_backlight != BACKLIGHT_SYSTEM) && (update_backlight() != 0))
+  {
+    keep_start = sceKernelGetSystemTimeLow();
+    is_keeping = 1;
+  }
+}
+
+void watch_backlight(void)
+{
+  static u32 count = 0;
+  u32 time;
+  int level;
+
+  if ((is_changed == 0) || ((++count % WATCH_FRAMES) != 0))
+    return;
+
+  time = sceKernelGetSystemTimeLow();
+
+  if (is_keeping != 0)
+  {
+    if ((time - keep_start) < KEEP_TIME)
+      update_backlight();
+    else
+      is_keeping = 0;
+
+    return;
+  }
+
+  if ((time - change_start) < SETTLE_TIME)
+    return;
+
+  level = backlight_get_level();
+
+  if (seen_level < 0)
+  {
+    seen_level = level;
+  }
+  else if ((level != seen_level) && (level >= SYSTEM_MIN))
+  {
+    // Somebody has pressed the button of the PSP, and the last one to choose wins
+    option_backlight = BACKLIGHT_SYSTEM;
+    is_changed = 0;
+  }
 }
 
 void restore_backlight(void)

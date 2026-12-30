@@ -48,6 +48,7 @@ void action_loadstate(void);
 void action_savestate(void);
 
 void init_overlays_at_boot(void);
+void create_cover_folder(void);
 void load_recent_games(void);
 
 

@@ -72,8 +72,9 @@
       "lenta de la GBA. Auto lo hace solo si\n"
       "el juego parpadea.",
     [MSG_HELP_BACKLIGHT] = 
-      "La luz de la propia PSP. Vuelve a la\n"
-      "normal al salir.",
+      "Luz de la PSP con ToadGBA abierto. Si\n"
+      "pulsas el botón de la luz de la\n"
+      "consola, vuelve a mandar ese botón.",
     [MSG_HELP_COLOR] = 
       "Colores como los de cada pantalla.\n"
       "No deja los del juego.",
@@ -253,7 +254,7 @@
     [MSG_BROWSER_NOT_SAVED] = "Partida guardada: no",
     [MSG_NOTICE_CAPTURE] = "Captura guardada",
     [MSG_NOTICE_BACKLIGHT] = "Esta PSP no lo permite",
-    [MSG_BACKLIGHT_SYSTEM] = "PSP",
+    [MSG_BACKLIGHT_SYSTEM] = "Botón de la PSP",
     [MSG_NO_GAME] = "Sin juego",
     [MSG_DAYW_0] = "dom",
     [MSG_DAYW_1] = "lun",
