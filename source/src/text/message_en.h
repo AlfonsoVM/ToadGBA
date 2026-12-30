@@ -74,8 +74,7 @@
       "back to normal when you exit.",
     [MSG_HELP_COLOR] = 
       "Colors like the ones of each screen.\n"
-      "Off has the colors of the game, and it\n"
-      "is the fastest.",
+      "Off has the colors of the game.",
     [MSG_HELP_BRIGHTNESS] = 
       "More or less detail in the dark parts.\n"
       "Black and white do not change.",
@@ -108,7 +107,7 @@
     [MSG_BLEND_ON] = "On",
     [MSG_BLEND_AUTO] = "Auto",
     [MSG_COLOR_OFF] = "Off",
-    [MSG_COLOR_BALANCED] = "Balanced",
+    [MSG_COLOR_BALANCED] = "Soft",
     [MSG_COLOR_MICRO] = "GB Micro",
     [MSG_COLOR_SP] = "GBA SP",
     [MSG_COLOR_GBA] = "GBA",

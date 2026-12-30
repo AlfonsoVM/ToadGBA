@@ -74,8 +74,7 @@
       "normal al salir.",
     [MSG_HELP_COLOR] = 
       "Colores como los de cada pantalla.\n"
-      "No deja los del juego, y es lo más\n"
-      "rápido.",
+      "No deja los del juego.",
     [MSG_HELP_BRIGHTNESS] = 
       "Más o menos detalle en lo oscuro. El\n"
       "blanco y el negro no cambian.",
@@ -110,7 +109,7 @@
     [MSG_BLEND_ON] = "Sí",
     [MSG_BLEND_AUTO] = "Auto",
     [MSG_COLOR_OFF] = "No",
-    [MSG_COLOR_BALANCED] = "Equilibrado",
+    [MSG_COLOR_BALANCED] = "Suave",
     [MSG_COLOR_MICRO] = "GB Micro",
     [MSG_COLOR_SP] = "GBA SP",
     [MSG_COLOR_GBA] = "GBA",

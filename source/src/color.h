@@ -19,7 +19,8 @@ typedef enum
   COLOR_PROFILE_COUNT
 } COLOR_PROFILE;
 
-#define COLOR_PROFILE_DEFAULT COLOR_PROFILE_BALANCED
+// The colors of the game, like the other emulators
+#define COLOR_PROFILE_DEFAULT COLOR_PROFILE_OFF
 
 // Percentages, 100 is normal
 #define COLOR_LEVEL_DEFAULT   100
