@@ -41,6 +41,7 @@
     [MSG_HELP_SYSTEM] = "Language, folders, screenshots and\ndefault options.",
     [MSG_HELP_RESET] = "Turn the game off and on again. What\nyou did not save is lost.",
     [MSG_HELP_QUIT] = "Save the options and go back to the\nPSP menu.",
+    [MSG_PICTURE_SCOPE] = "Settings for : %s",
     [MSG_PICTURE_PRESET] = "Preset : %s",
     [MSG_PICTURE_SIZE] = "Size : %s",
     [MSG_PICTURE_ZOOM] = "Adjust the size : %d%%",
@@ -57,6 +58,14 @@
     [MSG_BALANCE_RED] = "Red : %s",
     [MSG_BALANCE_GREEN] = "Green : %s",
     [MSG_BALANCE_BLUE] = "Blue : %s",
+    [MSG_HELP_SCOPE] =
+      "What you change here is for all the\n"
+      "games, except the ones that have their\n"
+      "own settings.",
+    [MSG_HELP_SCOPE_GAME] =
+      "This game has its own size, filter and\n"
+      "colors. What you change here is only\n"
+      "for it.",
     [MSG_HELP_PRESET] = 
       "Filter, grid, blending and color at\n"
       "once. You can change them later.",
@@ -109,6 +118,8 @@
     [MSG_HELP_BALANCE] = 
       "0 is normal. More or less of each\n"
       "color.",
+    [MSG_SCOPE_ALL] = "All games",
+    [MSG_SCOPE_GAME] = "This game",
     [MSG_PRESET_CUSTOM] = "Custom",
     [MSG_PRESET_CLEAN] = "Clean",
     [MSG_PRESET_GBA] = "GBA",

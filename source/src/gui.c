@@ -341,6 +341,8 @@ void _flush_cache(void)
 
 
 static s32 save_picture_config_file(void);
+static void save_game_picture(void);
+static void load_game_picture(void);
 
 /*-----------------------------------------------------------------------------
   File browser
@@ -1458,6 +1460,159 @@ static void picture_zoom_changed(void)
   update_picture_menu();
 }
 
+/*----- Picture of a game -----*/
+
+// A game can have its own picture options. While it is in use, the ones of all the games
+// wait here. The light of the screen is always the same for all.
+
+typedef struct
+{
+  u32 id;
+  u32 is_used;
+  u32 option[14];
+} PictureSettings;
+
+#define GAME_PICTURE_ID 0x31504754  // TGP1
+
+static u32 * const picture_option[14] =
+{
+  &option_screen_scale, &option_screen_mag, &option_screen_filter, &option_aspect_ratio, &option_grid,
+  &option_frame_blend, &option_color_profile, &option_brightness, &option_contrast, &option_saturation,
+  (u32 *)&option_temperature, &option_color_r, &option_color_g, &option_color_b
+};
+
+static PictureSettings all_games_picture;
+static PictureSettings game_picture;
+static u32 picture_scope = 0;     // 0 = all games, 1 = this game
+static u32 has_game_picture = 0;
+
+static void copy_picture_options(PictureSettings *settings)
+{
+  u32 i;
+
+  for (i = 0; i < 14; i++)
+    settings->option[i] = *picture_option[i];
+}
+
+static void set_picture_options(const PictureSettings *settings)
+{
+  u32 i;
+
+  for (i = 0; i < 14; i++)
+    *picture_option[i] = settings->option[i];
+
+  // They can come from a damaged file
+  option_screen_scale  %= 4;
+  option_screen_filter %= 4;
+  option_aspect_ratio  %= 4;
+  option_grid          %= GRID_MAX + 1;
+  option_frame_blend   %= 3;
+
+  if ((option_screen_mag < 50) || (option_screen_mag > 200))
+    option_screen_mag = SCREEN_MAG_FULL;
+
+  check_color_options();
+  update_color_table();
+}
+
+static void picture_scope_changed(void)
+{
+  if (gamepak_filename[0] == 0)
+  {
+    picture_scope = 0;
+    menu_notice = MSG[MSG_NO_GAME];
+    return;
+  }
+
+  if (picture_scope != 0)
+  {
+    copy_picture_options(&all_games_picture);
+
+    // It starts with the ones of all, or with the ones that it had
+    if (has_game_picture != 0)
+      set_picture_options(&game_picture);
+  }
+  else
+  {
+    copy_picture_options(&game_picture);
+    has_game_picture = 1;
+    set_picture_options(&all_games_picture);
+  }
+
+  update_picture_menu();
+}
+
+static void get_game_picture_path(char *path)
+{
+  char filename[MAX_FILE];
+
+  change_ext(gamepak_filename, filename, ".pic");
+  sprintf(path, "%s%s", dir_cfg, filename);
+}
+
+static void save_game_picture(void)
+{
+  char path[MAX_PATH];
+  SceUID file;
+
+  if (picture_scope != 0)
+  {
+    copy_picture_options(&game_picture);
+    has_game_picture = 1;
+  }
+
+  if ((gamepak_filename[0] == 0) || (has_game_picture == 0))
+    return;
+
+  game_picture.id = GAME_PICTURE_ID;
+  game_picture.is_used = picture_scope;
+
+  get_game_picture_path(path);
+  FILE_OPEN(file, path, WRITE);
+
+  if (FILE_CHECK_VALID(file))
+  {
+    FILE_WRITE(file, &game_picture, sizeof(game_picture));
+    FILE_CLOSE(file);
+  }
+}
+
+// Also puts back the options of all the games if the last one had its own
+
+static void load_game_picture(void)
+{
+  char path[MAX_PATH];
+  SceUID file;
+
+  if (picture_scope != 0)
+    set_picture_options(&all_games_picture);
+
+  picture_scope = 0;
+  has_game_picture = 0;
+
+  get_game_picture_path(path);
+  FILE_OPEN(file, path, READ);
+
+  if (!FILE_CHECK_VALID(file))
+    return;
+
+  memset(&game_picture, 0, sizeof(game_picture));
+  FILE_READ(file, &game_picture, sizeof(game_picture));
+  FILE_CLOSE(file);
+
+  if (game_picture.id != GAME_PICTURE_ID)
+    return;
+
+  has_game_picture = 1;
+
+  if (game_picture.is_used != 0)
+  {
+    copy_picture_options(&all_games_picture);
+    set_picture_options(&game_picture);
+    picture_scope = 1;
+  }
+}
+
 static void picture_colors_changed(void)
 {
   update_color_table();
@@ -1472,6 +1627,17 @@ static void backlight_changed(void)
 
 static void restore_defaults(void)
 {
+  picture_scope = 0;
+  has_game_picture = 0;
+
+  if (gamepak_filename[0] != 0)
+  {
+    char path[MAX_PATH];
+
+    get_game_picture_path(path);
+    sceIoRemove(path);
+  }
+
   menu_picture_size          = PICTURE_SIZE_FULL;
   option_screen_scale        = SCALED_USER;
   option_screen_mag          = SCREEN_MAG_FULL;
@@ -1554,7 +1720,7 @@ static void update_folders_menu(void)
 
 static void build_menus(void)
 {
-  static const char *yes_no[2], *on_off[2], *frame_blend[3], *grid[4], *filter[4], *color[COLOR_PROFILE_COUNT];
+  static const char *yes_no[2], *on_off[2], *scope[2], *frame_blend[3], *grid[4], *filter[4], *color[COLOR_PROFILE_COUNT];
   static const char *size[PICTURE_SIZES], *preset[PICTURE_PRESETS], *frameskip[4], *backup[2], *language[2];
   static const char *button[20];
   static const char *backlight[BACKLIGHT_MAX + 1] = { NULL, "1", "2", "3", "4", "5", "6", "7", "8", "9", "10" };
@@ -1570,6 +1736,7 @@ static void build_menus(void)
 
   SET_NAMES(yes_no, MSG_NO)
   SET_NAMES(on_off, MSG_OFF)
+  SET_NAMES(scope, MSG_SCOPE_ALL)
   SET_NAMES(frame_blend, MSG_BLEND_OFF)
   SET_NAMES(grid, MSG_GRID_OFF)
   SET_NAMES(filter, MSG_FILTER_OFF)
@@ -1616,6 +1783,7 @@ static void build_menus(void)
   }
 
   SET_MENU(picture,
+    CHOICE(MSG_PICTURE_SCOPE, MSG_HELP_SCOPE, &picture_scope, scope, picture_scope_changed),
     CHOICE(MSG_PICTURE_PRESET, MSG_HELP_PRESET, &menu_picture_preset, preset, picture_preset_changed),
     CHOICE(MSG_PICTURE_SIZE, MSG_HELP_SIZE, &menu_picture_size, size, picture_size_changed),
     SLIDER(MSG_PICTURE_ZOOM, MSG_HELP_ZOOM, &option_screen_mag, 50, 200, 1, picture_zoom_changed),
@@ -1631,7 +1799,8 @@ static void build_menus(void)
     SUBMENU(MSG_PICTURE_BALANCE, MSG_HELP_BALANCE, balance_menu))
 
   picture_options[1].new_group = 1;
-  picture_options[7].new_group = 1;
+  picture_options[2].new_group = 1;
+  picture_options[8].new_group = 1;
 
   SET_MENU(balance,
     LEVEL(MSG_BALANCE_RED, MSG_HELP_BALANCE, &option_color_r, COLOR_LEVEL_MIN, COLOR_LEVEL_MAX, COLOR_LEVEL_STEP, picture_colors_changed),
@@ -1785,6 +1954,15 @@ static void free_menu_screens(void)
 
 static void close_gamepak(void)
 {
+  // It is the same without a game, except for the options that were only of the last one
+  if (picture_scope != 0)
+  {
+    set_picture_options(&all_games_picture);
+    picture_scope = 0;
+    update_picture_menu();
+  }
+
+  has_game_picture = 0;
   gamepak_filename[0] = 0;
   menu_game_title[0] = 0;
   menu_has_no_game = 1;
@@ -2171,7 +2349,7 @@ static void draw_menu_path(char *path, u32 size)
 
 static const char *get_option_help(const MenuOptionType *option)
 {
-  if ((option->help == MSG_HELP_SIZE) || (option->help == MSG_HELP_BLEND))
+  if ((option->help == MSG_HELP_SCOPE) || (option->help == MSG_HELP_SIZE) || (option->help == MSG_HELP_BLEND))
     return MSG[option->help + *(option->value)];
 
   return MSG[option->help];
@@ -2622,6 +2800,8 @@ static s32 save_game_config_file(void)
   if (gamepak_filename[0] == 0)
     return return_value;
 
+  save_game_picture();
+
   change_ext(gamepak_filename, game_config_filename, ".cfg");
   sprintf(game_config_path, "%s%s", dir_cfg, game_config_filename);
 
@@ -2666,6 +2846,10 @@ s32 save_config_file(void)
   s32 ret_value = -1;
 
   save_game_config_file();
+
+  // The options of a game are only in its file
+  if (picture_scope != 0)
+    set_picture_options(&all_games_picture);
 
   sprintf(config_path, "%s%s", main_path, GPSP_CONFIG_FILENAME);
 
@@ -2726,6 +2910,9 @@ s32 save_config_file(void)
     ret_value = save_picture_config_file();
   }
 
+  if (picture_scope != 0)
+    set_picture_options(&game_picture);
+
   scePowerUnlock(0);
 
   return ret_value;
@@ -2741,6 +2928,8 @@ s32 load_game_config_file(void)
   SceUID game_config_file;
   char game_config_filename[MAX_FILE];
   char game_config_path[MAX_PATH];
+
+  load_game_picture();
 
   change_ext(gamepak_filename, game_config_filename, ".cfg");
   sprintf(game_config_path, "%s%s", dir_cfg, game_config_filename);
@@ -2760,9 +2949,8 @@ s32 load_game_config_file(void)
 
       FILE_READ_ARRAY(game_config_file, file_options);
 
-      option_screen_scale   = file_options[0] % 4;
-      option_screen_mag     = file_options[1] % 201;
-      option_screen_filter  = file_options[2] % 4;
+      // The first three were the size and the filter. Now they are in the .pic file, and
+      // only if the user wants them to be of this game.
       option_frameskip_type  = file_options[3] % 4;  // Auto, Manual, Off, Smart
       option_frameskip_value = file_options[4];
       option_clock_speed     = file_options[5] % 5;
