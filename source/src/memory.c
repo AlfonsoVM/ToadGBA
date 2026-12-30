@@ -329,7 +329,7 @@ u32 eeprom_address = 0;
 u32 eeprom_counter = 0;
 u8 ALIGN_DATA eeprom_buffer[8];
 static u32 eeprom_in_use = 0;
-static u32 backup_is_nes_classic = 0;
+static u32 backup_has_no_sram = 0;
 static u32 flash_commands_seen = 0;
 static u32 flash_is_sram = 0;
 
@@ -2130,12 +2130,13 @@ u32 read_eeprom(void)
 // Some ROMs that were made for EEPROM are patched to save in SRAM, as flash cartridges
 // needed. They still have the EEPROM identifier, but they never use it, and access the
 // SRAM within the size of an EEPROM. The Classic NES Series (codes that start with F)
-// does the same to detect copies, and must not find any SRAM.
+// does the same to detect copies, and must not find any SRAM. The ones with a tilt sensor
+// (codes that start with K) use those addresses for it.
 
 static void check_sram_patch(u32 address)
 {
   if ((backup_type == BACKUP_EEPROM) && (eeprom_in_use == 0) && (address < 0x2000) &&
-      (enable_tilt_sensor == 0) && (backup_is_nes_classic == 0))
+      (enable_tilt_sensor == 0) && (backup_has_no_sram == 0))
   {
     backup_type = BACKUP_SRAM;
   }
@@ -3145,7 +3146,7 @@ static void load_backup_id(void)
 
   backup_type = BACKUP_NONE;
   eeprom_in_use = 0;
-  backup_is_nes_classic = (gamepak_rom[0xAC] == 'F');
+  backup_has_no_sram = ((gamepak_rom[0xAC] == 'F') || (gamepak_rom[0xAC] == 'K'));
   flash_commands_seen = 0;
   flash_is_sram = 0;
 
@@ -3648,8 +3649,9 @@ static s32 load_gamepak_raw(char *name)
       // At minimum, check the first 4 bytes after entry point
       if (_gamepak_size >= 0x100) {
         u8 *header = gamepak_rom + 0x04;
-        // Check for part of the Nintendo logo (known bytes)
-        if (header[0] != 0x24 || header[1] != 0xFF || header[2] != 0xAE || header[3] != 0x51) {
+        // Check for part of the Nintendo logo (known bytes). Some homebrew does not have it, but
+      // the first instruction is always a jump
+        if ((header[0] != 0x24 || header[1] != 0xFF || header[2] != 0xAE || header[3] != 0x51) && (gamepak_rom[3] != 0xEA)) {
           return -1;  // Not a valid GBA ROM
         }
       }
@@ -3661,8 +3663,9 @@ static s32 load_gamepak_raw(char *name)
       
       // Validate GBA ROM header for large files too
       u8 *header = gamepak_rom + 0x04;
-      // Check for part of the Nintendo logo (known bytes)
-      if (header[0] != 0x24 || header[1] != 0xFF || header[2] != 0xAE || header[3] != 0x51) {
+      // Check for part of the Nintendo logo (known bytes). Some homebrew does not have it, but
+      // the first instruction is always a jump
+      if ((header[0] != 0x24 || header[1] != 0xFF || header[2] != 0xAE || header[3] != 0x51) && (gamepak_rom[3] != 0xEA)) {
         FILE_CLOSE(gamepak_file);
         return -1;  // Not a valid GBA ROM
       }
