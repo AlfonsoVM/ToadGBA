@@ -4595,6 +4595,23 @@ static inline u32 delay_enabled_bg(u32 enabled, u32 line, u32 video_mode)
   return delay_changed_bg(enabled, video_mode);
 }
 
+static u32 is_window_0_whole_line(void)
+{
+  const u32 x = pIO_REG(REG_WIN0H);
+  const u32 y1 = pIO_REG(REG_WIN0V) >> 8;
+  const u32 y2 = pIO_REG(REG_WIN0V) & 0xFF;
+  const u32 line = pIO_REG(REG_VCOUNT);
+
+  // From 0 to 240 or more, see window_coords()
+  if ((x < 240) || (x > 0xFF) || (y1 > 227))
+    return 0;
+
+  if (y1 > y2)
+    return (line < y2) || (line >= y1);
+
+  return ((line >= y1) && (line < y2)) || (y2 > 227);
+}
+
 static void render_scanline(void)
 {
   u16 dispcnt = pIO_REG(REG_DISPCNT);
@@ -4621,6 +4638,17 @@ static void render_scanline(void)
   }
 
   dispcnt = (dispcnt & 0xF0FF) | (delay_enabled_bg(dispcnt >> 8, pIO_REG(REG_VCOUNT), video_mode) << 8);
+
+  // Many games leave a window over the whole screen. Then it only turns layers off, and it
+  // is faster to draw the line without windows.
+  if (((dispcnt & 0x2000) != 0) && (video_mode < 3) && (is_window_0_whole_line() != 0))
+  {
+    const u32 enable = pIO_REG(REG_WININ) & 0x3F;
+
+    if (((enable & 0x20) != 0) || ((pIO_REG(REG_BLDCNT) & 0x00C0) == 0))
+      dispcnt &= 0x00FF | ((enable & 0x1F) << 8);
+  }
+
   order_layers((dispcnt >> 8) & active_layers[video_mode]);
 
   // If the screen is in in forced blank draw pure white.
@@ -5145,6 +5173,8 @@ static void draw_gba_texture(u16 *texture)
 // Moving things change every time, and still ones never do. The exception are the
 // dithered backgrounds, that can look the same again after two frames of scroll: the
 // frames where a text BG is moving are not taken as flicker.
+// The points can miss something small, like a shadow, and they are useless while the screen
+// moves. So look at the sprites in use too: how many of each size, wherever they are.
 
 #define FLICKER_COLUMNS    16
 #define FLICKER_ROWS       20
@@ -5176,16 +5206,49 @@ static u32 text_scroll_checksum(void)
   return checksum;
 }
 
+static u32 sprites_checksum(void)
+{
+  u16 *oam = (u16 *)oam_ram;
+  u32 checksum = 0;
+  u32 i;
+
+  if ((pIO_REG(REG_DISPCNT) & 0x1000) == 0)
+    return 0;
+
+  for (i = 0; i < 128; i++, oam += 4)
+  {
+    u32 attribute0 = oam[0];
+    u32 size = ((attribute0 >> 14) << 2) | (oam[1] >> 14);
+    u32 x = oam[1] & 0x1FF;
+    u32 y = attribute0 & 0xFF;
+    u32 zoom = ((attribute0 & 0x0300) == 0x0300) ? 1 : 0;
+
+    // Hidden, or out of the screen
+    if (((attribute0 & 0x0300) == 0x0200) || (size >= 12) ||
+        ((y >= 160) && ((y + (obj_height_table[size] << zoom)) <= 256)) ||
+        ((x >= 240) && ((x + (obj_width_table[size] << zoom)) <= 512)))
+      continue;
+
+    checksum += 1 << (size << 1);
+  }
+
+  return checksum;
+}
+
 static void detect_flicker(void)
 {
+  static u32 points_sprites[FLICKER_FRAMES];
   static u16 points[FLICKER_FRAMES][FLICKER_POINTS];
   static u32 points_frame[FLICKER_FRAMES];
   static u32 points_scroll[FLICKER_FRAMES];
   static u32 flicker_count = 0, calm_count = 0;
   u16 *current, *before[3];
+  u32 sprites_before[3];
+  u32 sprites = sprites_checksum();
   u32 before_count = 0;
   u32 scroll = text_scroll_checksum();
   u32 is_scrolling = 0;
+  u32 is_sprite = 0;
   u32 x, y, i, count = 0;
 
   // Find the last three frames drawn of alternate kinds: other, same, other
@@ -5199,6 +5262,7 @@ static void detect_flicker(void)
       if ((before_count == 1) && (points_scroll[frame % FLICKER_FRAMES] != scroll))
         is_scrolling = 1;
 
+      sprites_before[before_count] = points_sprites[frame % FLICKER_FRAMES];
       before[before_count++] = points[frame % FLICKER_FRAMES];
     }
   }
@@ -5206,6 +5270,7 @@ static void detect_flicker(void)
   current = points[emulated_frame % FLICKER_FRAMES];
   points_frame[emulated_frame % FLICKER_FRAMES] = emulated_frame;
   points_scroll[emulated_frame % FLICKER_FRAMES] = scroll;
+  points_sprites[emulated_frame % FLICKER_FRAMES] = sprites;
 
   for (y = 0, i = 0; y < FLICKER_ROWS; y++)
   {
@@ -5225,13 +5290,22 @@ static void detect_flicker(void)
       count++;
   }
 
+  if ((sprites == sprites_before[1]) && (sprites != sprites_before[0]) && (sprites_before[0] == sprites_before[2]))
+  {
+    // It is not so sure, wait for some more
+    is_sprite = (count < FLICKER_MIN_POINTS) || (is_scrolling != 0);
+    count = FLICKER_MIN_POINTS;
+    is_scrolling = 0;
+  }
+
   if (count >= FLICKER_MIN_POINTS)
   {
     if (is_scrolling != 0)
       return;
 
     calm_count = 0;
-    if (++flicker_count >= 4)
+    flicker_count += (is_sprite != 0) ? 1 : 2;
+    if (flicker_count >= 8)
       flicker_found = 1;
   }
   else
@@ -5283,7 +5357,8 @@ static u16 *blend_frames(void)
   if ((last_is_valid[other_kind] != 0) && ((emulated_frame - last_frame[other_kind]) <= (FRAME_BLEND_MAX_AGE * 3)))
   {
     sceGuEnable(GU_BLEND);
-    sceGuBlendFunc(GU_ADD, GU_FIX, GU_FIX, 0x00808080u, 0x00808080u);
+    // With 80 in both, the sum is one level brighter in some colors
+    sceGuBlendFunc(GU_ADD, GU_FIX, GU_FIX, 0x00808080u, 0x007F7F7Fu);
     draw_gba_texture((u16 *)(0x4000000 + BLEND_LAST_VRAM_OFFSET + (other_kind * BLEND_SIZE)));
     sceGuDisable(GU_BLEND);
     sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
