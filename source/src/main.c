@@ -1079,7 +1079,8 @@ static void setup_main(void)
 
 int user_main(int argc, char *argv[])
 {
-  char load_filename[MAX_FILE];
+  char load_filename[MAX_PATH];
+  u32 is_started = 0;
   const char *file_ext[] = { ".zip", ".gba", ".bin", ".agb", ".gbz", NULL };
 
   setup_main();
@@ -1104,8 +1105,8 @@ int user_main(int argc, char *argv[])
     char last_game_path[MAX_PATH];
     if (load_last_played_game(last_game_path, MAX_PATH) == 0) {
       
-      // Check if it's already a full path (starts with "ms0:") or just a filename
-      if (strncmp(last_game_path, "ms0:", 4) != 0) {
+      // Old versions saved only the name of the file if it was in the folder of games
+      if ((last_game_path[0] != '/') && (strstr(last_game_path, ":/") == NULL)) {
         // It's just a filename, construct full path
         char temp_filename[MAX_PATH];
         strcpy(temp_filename, last_game_path);
@@ -1156,9 +1157,11 @@ int user_main(int argc, char *argv[])
   }
   else
   {
+    // The menu starts the game that it loads, with its state if it has one
     if (load_file(file_ext, load_filename, dir_roms) < 0)
     {
       menu();
+      is_started = 1;
     }
     else
     {
@@ -1170,6 +1173,7 @@ int user_main(int argc, char *argv[])
         clear_screen(COLOR32_BLACK);
         error_msg(MSG[MSG_ERR_LOAD_GAMEPACK], CONFIRMATION_CONT);
         menu();
+        is_started = 1;
       }
       else
       {
@@ -1199,7 +1203,13 @@ int user_main(int argc, char *argv[])
     }
   }
 
-  reset_gba();
+  if (is_started == 0)
+  {
+    reset_gba();
+
+    if (option_auto_save_state != 0)
+      load_auto_resume_state();
+  }
 
   set_cpu_clock(option_clock_speed);
 
