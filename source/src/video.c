@@ -38,6 +38,7 @@ int (*__draw_volume_status)(int draw);
 #define render_scanline_dest_direct         u16
 #define render_scanline_dest_direct_add     u16
 #define render_scanline_dest_color32        u32
+#define render_scanline_dest_partial_obj    u32
 #define render_scanline_dest_partial_alpha  u32
 #define render_scanline_dest_copy_tile      u16
 #define render_scanline_dest_copy_bitmap    u16
@@ -309,6 +310,17 @@ static void order_layers(u8 layer_flags);
   {                                                                           \
     dest_ptr[index] = (dest << 16) | current_pixel | pixel_combine;           \
   }                                                                           \
+
+
+// The same in lines where only some OBJs have transparency. All of them are a single
+// layer, so one with transparency that is drawn over one without it is blended with the BG
+// below both. To keep that BG without blending the OBJs that have no transparency, for
+// these the target B bit of the BG is moved to the next one (no_blend is 1).
+#define tile_expand_transparent_partial_obj(index)                            \
+  dest = dest_ptr[index];                                                     \
+  dest = ((dest & 0x00000100) != 0) ? (dest & 0xFFFF0000) : (dest << 16);     \
+  dest_ptr[index] = (dest & 0xF3FFFFFF) | (((dest | (dest >> 1)) & 0x04000000) << no_blend) |\
+   current_pixel | pixel_combine;                                             \
 
 
 // For color effects that don't need to preserve the previous layer.
@@ -816,6 +828,9 @@ static void order_layers(u8 layer_flags);
 
 #define tile_4bpp_draw_visible_direct_add(combine_op, flip_op)                \
   tile_4bpp_draw_eight_##flip_op(combine_op, direct_add)                      \
+
+#define tile_4bpp_draw_visible_partial_obj(combine_op, flip_op)               \
+  tile_4bpp_draw_eight_##flip_op(combine_op, partial_obj)                     \
 
 #define tile_4bpp_draw_visible_alpha_obj(combine_op, flip_op)                 \
   tile_4bpp_draw_eight_##flip_op(combine_op, alpha_obj)                       \
@@ -2371,7 +2386,11 @@ BitmapLayerRenderStruct bitmap_mode_renderers[3] =
   render_scanline_obj_extra_variables_color();                                \
   if ((pixel_combine & 0x00000200) == 0)                                      \
   {                                                                           \
-    render_scanline_obj_color32_##map_space(priority, start, end, scanline);  \
+    /* The ones with transparency are blended even if the rest are not */     \
+    if (obj_alpha_count[pIO_REG(REG_VCOUNT)] != 0)                            \
+      render_scanline_obj_partial_alpha_##map_space(priority, start, end, scanline);\
+    else                                                                      \
+      render_scanline_obj_color32_##map_space(priority, start, end, scanline);\
     return;                                                                   \
   }                                                                           \
 
@@ -2448,30 +2467,17 @@ BitmapLayerRenderStruct bitmap_mode_renderers[3] =
 
 #define render_scanline_obj_partial_alpha(combine_op, alpha_op, map_space)    \
 {                                                                             \
-  u32 obj_mode = ((obj_attribute_0 >> 10) & 0x03);                            \
-  if (obj_mode == 3) obj_mode = 0;                                            \
+  const u32 obj_mode = (obj_attribute_0 >> 10) & 0x03;                        \
+  const u32 no_blend = (obj_mode == 0) || (obj_mode == 3);                    \
                                                                               \
-  if (obj_mode != 0)                                                          \
-  {                                                                           \
-    if ((bldcnt & 0x0080) != 0)                                               \
-    {                                                                         \
-      if ((base_pixel_combine & 0x00000400) != 0)                             \
-        pixel_combine = 0x00000100;                                           \
-      else                                                                    \
-        pixel_combine = 0x00000300;                                           \
-    }                                                                         \
-    else                                                                      \
-    {                                                                         \
-      pixel_combine = 0x00000300;                                             \
-    }                                                                         \
-                                                                              \
-    render_scanline_obj_main(combine_op, alpha_obj, map_space);               \
-  }                                                                           \
-  else                                                                        \
-  {                                                                           \
+  if (no_blend != 0)                                                          \
     pixel_combine = base_pixel_combine;                                       \
-    render_scanline_obj_main(combine_op, color32, map_space);                 \
-  }                                                                           \
+  else if (((bldcnt & 0x0080) != 0) && ((base_pixel_combine & 0x00000400) != 0)) \
+    pixel_combine = 0x00000100;                                               \
+  else                                                                        \
+    pixel_combine = 0x00000300;                                               \
+                                                                              \
+  render_scanline_obj_main(combine_op, partial_obj, map_space);               \
 }                                                                             \
 
 #define render_scanline_obj_prologue_transparent(alpha_op)                    \
