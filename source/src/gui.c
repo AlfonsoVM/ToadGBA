@@ -369,7 +369,7 @@ typedef struct
 } FileList;
 
 #define BROWSER_ROWS 17
-#define COVER_IDLE_FRAMES 12
+#define COVER_IDLE_FRAMES 5
 #define COVER_FOLDER "Imgs"
 
 static void add_file_entry(FileList *list, const char *name, u32 size, FILE_ENTRY_TYPE type)
@@ -583,8 +583,9 @@ static void get_file_info(const FileEntry *entry, u32 is_rom, char *title, char 
 // The cover of a game: name.png, next to it or in Imgs. The game can be a path or a file
 // of the current directory.
 
-static u32 load_cover(const char *game, u16 *screen)
+static u32 load_cover(const char *game, u16 *screen, u32 (*must_stop)(void))
 {
+  u32 result;
   const char *name = strrchr(game, '/');
   const char *ext = strrchr(game, '.');
   char path[MAX_PATH];
@@ -600,11 +601,152 @@ static u32 load_cover(const char *game, u16 *screen)
 
   sprintf(path, "%.*s" COVER_FOLDER "/%.*s.png", (int)folder_length, game, (int)name_length, name);
 
-  if (load_png_image(path, screen, COLOR_BG) != 0)
-    return 1;
+  result = load_png_image(path, screen, COLOR_BG, must_stop);
+
+  if (result != 0)
+    return result;
 
   sprintf(path, "%.*s.png", (int)(folder_length + name_length), game);
-  return load_png_image(path, screen, COLOR_BG);
+  return load_png_image(path, screen, COLOR_BG, must_stop);
+}
+
+// The covers of the last games, and of the ones next to the selected one, that are loaded
+// when nothing else is happening so they are ready before they are needed.
+
+#define MAX_COVERS 5
+#define COVER_FREE_MEMORY (256 * 1024)
+
+typedef enum
+{
+  COVER_EMPTY,
+  COVER_LOADED,
+  COVER_MISSING
+} COVER_STATE_TYPE;
+
+typedef struct
+{
+  u16 *screen;
+  u32 index;              // in the list
+  COVER_STATE_TYPE state;
+} CoverSlot;
+
+static u32 cover_buttons;
+
+// Stop loading if a button is pressed, or the list would not move until the end
+
+static u32 is_new_button_pressed(void)
+{
+  SceCtrlData ctrl_data;
+
+  sceCtrlPeekBufferPositive(&ctrl_data, 1);
+
+  // The state of the memory stick and others are not buttons
+  return ((ctrl_data.Buttons & 0xFFFF) & ~cover_buttons) != 0;
+}
+
+static u32 init_covers(CoverSlot *cover)
+{
+  u32 count;
+
+  for (count = 0; count < MAX_COVERS; count++)
+  {
+    void *test = NULL;
+
+    cover[count].screen = (u16 *)malloc(GBA_SCREEN_SIZE);
+    cover[count].state = COVER_EMPTY;
+
+    // One is enough if there is not much memory
+    if ((cover[count].screen != NULL) && (count != 0))
+      test = malloc(COVER_FREE_MEMORY);
+
+    if ((cover[count].screen == NULL) || ((count != 0) && (test == NULL)))
+    {
+      free(cover[count].screen);
+      cover[count].screen = NULL;
+      break;
+    }
+
+    free(test);
+  }
+
+  return count;
+}
+
+static CoverSlot *find_cover(CoverSlot *cover, u32 count, u32 index)
+{
+  u32 i;
+
+  for (i = 0; i < count; i++)
+  {
+    if ((cover[i].state != COVER_EMPTY) && (cover[i].index == index))
+      return &cover[i];
+  }
+
+  return NULL;
+}
+
+// Load the cover of an entry instead of the one that is further from the selected one
+
+static void load_cover_slot(CoverSlot *cover, u32 count, const FileList *list, u32 index, u32 selected)
+{
+  const FileEntry *entry = &list->entry[index];
+  CoverSlot *slot = &cover[0];
+  SceCtrlData ctrl_data;
+  s32 distance = -1;
+  u32 result = 0;
+  u32 i;
+
+  for (i = 0; i < count; i++)
+  {
+    const s32 slot_distance = (cover[i].state == COVER_EMPTY) ? 0x7FFFFFFF : abs((s32)cover[i].index - (s32)selected);
+
+    if (slot_distance > distance)
+    {
+      distance = slot_distance;
+      slot = &cover[i];
+    }
+  }
+
+  slot->state = COVER_EMPTY;
+
+  if ((entry->type == ENTRY_RECENT) || (entry->type == ENTRY_FILE))
+  {
+    sceCtrlPeekBufferPositive(&ctrl_data, 1);
+    cover_buttons = ctrl_data.Buttons;
+    result = load_cover(entry->name, slot->screen, is_new_button_pressed);
+  }
+
+  if (result == COVER_STOPPED)
+    return;
+
+  slot->index = index;
+  slot->state = (result != 0) ? COVER_LOADED : COVER_MISSING;
+}
+
+// What to load now: the selected one, or one that is near it if it is ready already. If the
+// selected one has no cover the others may not have it either, and looking for a file that
+// is not there also takes a while. Returns 0 if there is nothing.
+
+static u32 get_cover_to_load(CoverSlot *cover, u32 count, u32 num, u32 selected, u32 *index)
+{
+  static const s8 near[MAX_COVERS] = { 0, 1, -1, 2, -2 };
+  const CoverSlot *slot;
+  u32 i;
+
+  for (i = 0; i < count; i++)
+  {
+    slot = find_cover(cover, count, selected);
+
+    if ((slot != NULL) && (slot->state == COVER_MISSING))
+      return 0;
+
+    *index = selected + near[i];
+
+    if ((*index < num) && (find_cover(cover, count, *index) == NULL))
+      return 1;
+  }
+
+  return 0;
 }
 
 static void draw_file_browser(const FileList *list, u32 selected, u32 first, const char *path, const char *title, const char *info, u16 *cover, u32 is_folder_mode, u32 is_rom)
@@ -691,7 +833,8 @@ s32 load_file(const char **wildcards, char *result, char *default_dir_name)
   const u32 is_folder_mode = (wildcards == NULL) || (wildcards[0] == NULL);
   u32 is_rom = 0;
   s32 return_value = 1;
-  u16 *cover = NULL;
+  CoverSlot cover[MAX_COVERS];
+  u32 cover_count = 0;
   u32 i;
 
   for (i = 0; (is_folder_mode == 0) && (wildcards[i] != NULL); i++)
@@ -705,7 +848,10 @@ s32 load_file(const char **wildcards, char *result, char *default_dir_name)
 
   // Without memory there are no covers
   if (is_rom != 0)
-    cover = (u16 *)malloc(GBA_SCREEN_SIZE);
+    cover_count = init_covers(cover);
+
+  if (cover_count != 0)
+    set_cpu_clock(PSP_CLOCK_333);
 
   while (return_value == 1)
   {
@@ -713,7 +859,6 @@ s32 load_file(const char **wildcards, char *result, char *default_dir_name)
     u32 first = 0;
     u32 described = ~0u;
     u32 idle_frames = 0;
-    u32 has_cover = 0;
     u32 repeat = 1;
 
     if (getcwd(path, MAX_PATH - 1) == NULL)
@@ -759,9 +904,14 @@ s32 load_file(const char **wildcards, char *result, char *default_dir_name)
     last_folder[0] = 0;
     title[0] = info[0] = 0;
 
+    // They were of another list
+    for (i = 0; i < cover_count; i++)
+      cover[i].state = COVER_EMPTY;
+
     while (repeat != 0)
     {
       const FileEntry *entry;
+      const CoverSlot *slot;
       u32 page;
 
       if ((described != selected) && (list.num != 0))
@@ -769,19 +919,21 @@ s32 load_file(const char **wildcards, char *result, char *default_dir_name)
         get_file_info(&list.entry[selected], is_rom, title, info);
         described = selected;
         idle_frames = 0;
-        has_cover = 0;
       }
 
       // Not while the list is moving, because it takes a while
-      if ((cover != NULL) && (list.num != 0) && (++idle_frames == COVER_IDLE_FRAMES))
+      if ((list.num != 0) && (++idle_frames >= COVER_IDLE_FRAMES))
       {
-        entry = &list.entry[selected];
+        u32 index;
 
-        if ((entry->type == ENTRY_RECENT) || (entry->type == ENTRY_FILE))
-          has_cover = load_cover(entry->name, cover);
+        if (get_cover_to_load(cover, cover_count, list.num, selected, &index) != 0)
+          load_cover_slot(cover, cover_count, &list, index, selected);
       }
 
-      draw_file_browser(&list, selected, first, path, title, info, (has_cover != 0) ? cover : NULL, is_folder_mode, is_rom);
+      slot = find_cover(cover, cover_count, selected);
+
+      draw_file_browser(&list, selected, first, path, title, info,
+       ((slot != NULL) && (slot->state == COVER_LOADED)) ? slot->screen : NULL, is_folder_mode, is_rom);
 
       __draw_volume_status(1);
       flip_screen(1);
@@ -874,7 +1026,12 @@ s32 load_file(const char **wildcards, char *result, char *default_dir_name)
   }
 
   free_file_list(&list);
-  free(cover);
+
+  if (cover_count != 0)
+    set_cpu_clock(PSP_CLOCK_222);
+
+  for (i = 0; i < cover_count; i++)
+    free(cover[i].screen);
 
   return return_value;
 }

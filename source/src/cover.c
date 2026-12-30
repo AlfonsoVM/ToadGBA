@@ -13,7 +13,7 @@
 // the memory: two lines, the sums of one line of the screen, and what zlib needs.
 
 #define PNG_MAX_SIZE     2048
-#define PNG_FILE_BUFFER  8192
+#define PNG_FILE_BUFFER  (32 * 1024)
 
 typedef struct
 {
@@ -234,7 +234,7 @@ static void add_png_line(const PngReader *png, const u8 *line, u32 (*sum)[4], u3
   }
 }
 
-static u32 read_png_image(PngReader *png, z_stream *stream, u8 *line, u8 *last_line, u32 (*sum)[4], u16 *screen, u16 background)
+static u32 read_png_image(PngReader *png, z_stream *stream, u8 *line, u8 *last_line, u32 (*sum)[4], u16 *screen, u16 background, u32 (*must_stop)(void))
 {
   const u32 length = png->width * png->bytes_per_pixel;
   const u32 back[3] = { COL15_GET_R8(background), COL15_GET_G8(background), COL15_GET_B8(background) };
@@ -267,6 +267,9 @@ static u32 read_png_image(PngReader *png, z_stream *stream, u8 *line, u8 *last_l
   for (y = 0; y < png->height; y++)
   {
     u8 *swap;
+
+    if ((must_stop != NULL) && (must_stop() != 0))
+      return COVER_STOPPED;
 
     // The type of filter and the pixels
     stream->next_out = line;
@@ -319,7 +322,7 @@ static u32 read_png_image(PngReader *png, z_stream *stream, u8 *line, u8 *last_l
   return 1;
 }
 
-u32 load_png_image(const char *path, u16 *screen, u16 background)
+u32 load_png_image(const char *path, u16 *screen, u16 background, u32 (*must_stop)(void))
 {
   PngReader *png;
   u32 is_loaded = 0;
@@ -348,7 +351,7 @@ u32 load_png_image(const char *path, u16 *screen, u16 background)
 
       if ((lines != NULL) && (sum != NULL) && (inflateInit(&stream) == Z_OK))
       {
-        is_loaded = read_png_image(png, &stream, lines, lines + length, sum, screen, background);
+        is_loaded = read_png_image(png, &stream, lines, lines + length, sum, screen, background, must_stop);
         inflateEnd(&stream);
       }
 
