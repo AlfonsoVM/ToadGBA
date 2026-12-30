@@ -84,11 +84,12 @@ s32 load_file_zip(char *filename)
   // file is too big
   if ((u32)data.DataDescriptor.UncompressedSize > gamepak_ram_buffer_size)
   {
-    retval = -2;
+    retval = LOAD_ERROR_ZIP_SIZE;
     goto outcode;
   }
 
-  ext = strrchr(tmp, '.') + 1;
+  ext = strrchr(tmp, '.');
+  ext = (ext != NULL) ? (ext + 1) : tmp;
 
   if ((strcasecmp(ext, "bin") == 0) || (strcasecmp(ext, "gba") == 0) || (strcasecmp(ext, "agb") == 0))
   {
@@ -133,17 +134,28 @@ s32 load_file_zip(char *filename)
 
             if (err == Z_BUF_ERROR)
             {
-              stream.avail_in = ZIP_BUFFER_SIZE;
-              stream.next_in  = (Bytef*)cbuffer;
+              s32 size = FILE_READ(fd, cbuffer, ZIP_BUFFER_SIZE);
 
-              FILE_READ(fd, cbuffer, ZIP_BUFFER_SIZE);
+              // The file is not complete
+              if (size <= 0)
+                break;
+
+              stream.avail_in = size;
+              stream.next_in  = (Bytef*)cbuffer;
+            }
+            else if ((err != Z_OK) && (err != Z_STREAM_END))
+            {
+              // The file is damaged
+              break;
             }
 
             draw_loading_progress((u32)stream.total_out, (u32)retval);
             flip_screen(0);
           }
 
-          err = Z_OK;
+          if (err != Z_STREAM_END)
+            retval = -1;
+
           inflateEnd(&stream);
         }
 

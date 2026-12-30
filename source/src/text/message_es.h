@@ -338,6 +338,7 @@
     [MSG_NOTICE_SOLAR] = "SELECT + arriba/abajo: más o menos sol",
     [MSG_NOTICE_SUN] = "Sol %d/%d",
     [MSG_ERR_LOAD_GAMEPACK] = "No se pudo cargar el juego.",
+    [MSG_ERR_ZIP_SIZE] = "Este ZIP no cabe en la memoria de esta PSP.\nSaca el .gba del ZIP y carga ese archivo.",
     [MSG_ERR_OPEN_GAMEPACK] = "No se pudo abrir el juego.",
     [MSG_ERR_START_CALLBACK_THREAD] = "No se pudo iniciar el hilo de avisos.",
     [MSG_ERR_RESERVE_AUDIO_CHANNEL] = "No se pudo reservar el canal de sonido.",

@@ -22,6 +22,9 @@
 #define ZIP_H
 
 
+// The ZIP files are loaded complete, and the PSP-1000 has little memory
+#define LOAD_ERROR_ZIP_SIZE (-2)
+
 s32 load_file_zip(char *filename);
 
 
