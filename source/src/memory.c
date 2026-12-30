@@ -165,6 +165,7 @@ const ALIGN_DATA s32 dma_addr_control[4] = { 2, -2, 0, 2 };
 // Keeps us knowing how much we have left.
 u8 *gamepak_rom;
 u32 gamepak_size;
+static u32 gamepak_file_size;   // rounded up to pages, without the part that the file lacks
 
 // Picks a page to evict
 u32 page_time = 0;
@@ -328,7 +329,7 @@ u32 eeprom_address = 0;
 u32 eeprom_counter = 0;
 u8 ALIGN_DATA eeprom_buffer[8];
 static u32 eeprom_in_use = 0;
-static u32 backup_is_nes_classic = 0;
+static u32 backup_has_no_sram = 0;
 static u32 flash_commands_seen = 0;
 static u32 flash_is_sram = 0;
 
@@ -2129,12 +2130,13 @@ u32 read_eeprom(void)
 // Some ROMs that were made for EEPROM are patched to save in SRAM, as flash cartridges
 // needed. They still have the EEPROM identifier, but they never use it, and access the
 // SRAM within the size of an EEPROM. The Classic NES Series (codes that start with F)
-// does the same to detect copies, and must not find any SRAM.
+// does the same to detect copies, and must not find any SRAM. The ones with a tilt sensor
+// (codes that start with K) use those addresses for it.
 
 static void check_sram_patch(u32 address)
 {
   if ((backup_type == BACKUP_EEPROM) && (eeprom_in_use == 0) && (address < 0x2000) &&
-      (enable_tilt_sensor == 0) && (backup_is_nes_classic == 0))
+      (enable_tilt_sensor == 0) && (backup_has_no_sram == 0))
   {
     backup_type = BACKUP_SRAM;
   }
@@ -2879,6 +2881,9 @@ static u32 evict_gamepak_page(void)
 
   physical_index = gamepak_memory_map[page_index].physical_index;
 
+  // The last page that was read may be this one
+  read_rom_region = 0xFFFFFFFF;
+
   memory_map_read[(0x8000000 / (32 * 1024)) + physical_index] = NULL;
   memory_map_read[(0xA000000 / (32 * 1024)) + physical_index] = NULL;
   memory_map_read[(0xC000000 / (32 * 1024)) + physical_index] = NULL;
@@ -2888,8 +2893,11 @@ static u32 evict_gamepak_page(void)
 
 u8 *load_gamepak_page(u32 physical_index)
 {
+  int bytes = 0;
+
+  // Out of the ROM. After it there is a page of zeros if the buffer has room for it
   if (physical_index >= (gamepak_size >> 15))
-    return gamepak_rom;
+    return (gamepak_size < gamepak_ram_buffer_size) ? (gamepak_rom + gamepak_size) : gamepak_rom;
 
   u32 page_index = evict_gamepak_page();
   u32 page_offset = page_index * (32 * 1024);
@@ -2899,8 +2907,18 @@ u8 *load_gamepak_page(u32 physical_index)
   gamepak_memory_map[page_index].physical_index = physical_index;
   page_time++;
 
-  FILE_SEEK(gamepak_file_large, physical_index * (32 * 1024), SEEK_SET);
-  FILE_READ(gamepak_file_large, swap_location, (32 * 1024));
+  if (physical_index < (gamepak_file_size >> 15))
+  {
+    FILE_SEEK(gamepak_file_large, physical_index * (32 * 1024), SEEK_SET);
+    bytes = FILE_READ(gamepak_file_large, swap_location, (32 * 1024));
+
+    if (bytes < 0)
+      bytes = 0;
+  }
+
+  // The last page may not be complete in the file
+  if (bytes < (32 * 1024))
+    memset(swap_location + bytes, 0, (32 * 1024) - bytes);
 
   memory_map_read[(0x8000000 / (32 * 1024)) + physical_index] = swap_location;
   memory_map_read[(0xA000000 / (32 * 1024)) + physical_index] = swap_location;
@@ -3116,7 +3134,7 @@ void memory_term(void)
 
 static void load_backup_id(void)
 {
-  u32 addr = 0x08000000 + gamepak_size - 4;
+  u32 addr = 0x08000000 + gamepak_file_size - 4;
 
   u8 *block = NULL;
   u32 *data = NULL;
@@ -3128,7 +3146,7 @@ static void load_backup_id(void)
 
   backup_type = BACKUP_NONE;
   eeprom_in_use = 0;
-  backup_is_nes_classic = (gamepak_rom[0xAC] == 'F');
+  backup_has_no_sram = ((gamepak_rom[0xAC] == 'F') || (gamepak_rom[0xAC] == 'K'));
   flash_commands_seen = 0;
   flash_is_sram = 0;
 
@@ -3631,8 +3649,9 @@ static s32 load_gamepak_raw(char *name)
       // At minimum, check the first 4 bytes after entry point
       if (_gamepak_size >= 0x100) {
         u8 *header = gamepak_rom + 0x04;
-        // Check for part of the Nintendo logo (known bytes)
-        if (header[0] != 0x24 || header[1] != 0xFF || header[2] != 0xAE || header[3] != 0x51) {
+        // Check for part of the Nintendo logo (known bytes). Some homebrew does not have it, but
+      // the first instruction is always a jump
+        if ((header[0] != 0x24 || header[1] != 0xFF || header[2] != 0xAE || header[3] != 0x51) && (gamepak_rom[3] != 0xEA)) {
           return -1;  // Not a valid GBA ROM
         }
       }
@@ -3644,8 +3663,9 @@ static s32 load_gamepak_raw(char *name)
       
       // Validate GBA ROM header for large files too
       u8 *header = gamepak_rom + 0x04;
-      // Check for part of the Nintendo logo (known bytes)
-      if (header[0] != 0x24 || header[1] != 0xFF || header[2] != 0xAE || header[3] != 0x51) {
+      // Check for part of the Nintendo logo (known bytes). Some homebrew does not have it, but
+      // the first instruction is always a jump
+      if ((header[0] != 0x24 || header[1] != 0xFF || header[2] != 0xAE || header[3] != 0x51) && (gamepak_rom[3] != 0xEA)) {
         FILE_CLOSE(gamepak_file);
         return -1;  // Not a valid GBA ROM
       }
@@ -3730,7 +3750,29 @@ s32 load_gamepak(char *name)
 
   if (file_size > 0)
   {
-    gamepak_size = (file_size + 0x7FFF) & ~0x7FFF;
+    gamepak_file_size = (file_size + 0x7FFF) & ~0x7FFF;
+    gamepak_size = gamepak_file_size;
+
+    // Many ROM files have been cut to remove the padding, but some games read it. The size of
+    // the cartridge was a power of two. From 16 MB on the EEPROM can be after the ROM.
+    if (gamepak_size < (16 * 1024 * 1024))
+    {
+      gamepak_size = 32 * 1024;
+
+      while (gamepak_size < gamepak_file_size)
+        gamepak_size <<= 1;
+    }
+
+    // It is also needed to remove what the last game left
+    if ((u32)file_size < gamepak_ram_buffer_size)
+    {
+      u32 end = gamepak_size + (32 * 1024);
+
+      if (end > gamepak_ram_buffer_size)
+        end = gamepak_ram_buffer_size;
+
+      memset(gamepak_rom + file_size, 0, end - file_size);
+    }
 
     char *p = strrchr(name, '/');
     if (p != NULL)
