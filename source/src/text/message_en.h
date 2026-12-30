@@ -1,5 +1,5 @@
   {
-    [MSG_TURBO] = "--FF--",
+    [MSG_TURBO] = "FF",
     [MSG_CHARGE] = "[DC IN]",
     [MSG_MENU_DATE_FMT_0] = "%4d/%2d/%2d %s %2d:%02d",
     [MSG_MENU_DATE_FMT_1] = "%2d/%2d/%4d %s %2d:%02d",
@@ -45,15 +45,16 @@
     [MSG_PICTURE_FILTER] = "Filter : %s",
     [MSG_PICTURE_GRID] = "Grid : %s",
     [MSG_PICTURE_BLEND] = "Frame blending : %s",
+    [MSG_PICTURE_BACKLIGHT] = "Screen light : %s",
     [MSG_PICTURE_COLOR] = "Color profile : %s",
-    [MSG_PICTURE_BRIGHTNESS] = "Brightness : %d",
-    [MSG_PICTURE_CONTRAST] = "Contrast : %d",
-    [MSG_PICTURE_SATURATION] = "Saturation : %d",
-    [MSG_PICTURE_TEMPERATURE] = "Temperature : %d",
+    [MSG_PICTURE_BRIGHTNESS] = "Brightness : %d%%",
+    [MSG_PICTURE_CONTRAST] = "Contrast : %d%%",
+    [MSG_PICTURE_SATURATION] = "Saturation : %d%%",
+    [MSG_PICTURE_TEMPERATURE] = "Temperature : %+d",
     [MSG_PICTURE_BALANCE] = "Red, green and blue",
-    [MSG_BALANCE_RED] = "Red : %d",
-    [MSG_BALANCE_GREEN] = "Green : %d",
-    [MSG_BALANCE_BLUE] = "Blue : %d",
+    [MSG_BALANCE_RED] = "Red : %d%%",
+    [MSG_BALANCE_GREEN] = "Green : %d%%",
+    [MSG_BALANCE_BLUE] = "Blue : %d%%",
     [MSG_HELP_PRESET] = 
       "Filter, grid, blending and color at\n"
       "once. You can change them later.",
@@ -68,19 +69,25 @@
       "Mixes two images, like the slow screen\n"
       "of the GBA. Auto does it only if the\n"
       "game flickers.",
+    [MSG_HELP_BACKLIGHT] = 
+      "The light of the PSP itself. It goes\n"
+      "back to normal when you exit.",
     [MSG_HELP_COLOR] = 
       "Colors like the ones of each screen.\n"
       "Off has the colors of the game, and it\n"
       "is the fastest.",
-    [MSG_HELP_BRIGHTNESS] = "4 is normal.",
-    [MSG_HELP_CONTRAST] = "Difference between light and dark.\n4 is normal.",
-    [MSG_HELP_SATURATION] = "0 is black and white, 8 is normal.",
-    [MSG_HELP_TEMPERATURE] = "0 is warm, 8 is normal, 16 is cool.",
-    [MSG_HELP_BALANCE] = "More or less of each color. 4 is\nnormal.",
+    [MSG_HELP_BRIGHTNESS] = 
+      "More or less detail in the dark parts.\n"
+      "Black and white do not change.",
+    [MSG_HELP_CONTRAST] = "Difference between light and dark.",
+    [MSG_HELP_SATURATION] = "0% is black and white.",
+    [MSG_HELP_TEMPERATURE] = "Below 0 is warm, above is cool.",
+    [MSG_HELP_BALANCE] = "More or less of each color.",
     [MSG_PRESET_CUSTOM] = "Custom",
     [MSG_PRESET_CLEAN] = "Clean",
-    [MSG_PRESET_GBA] = "GBA grid",
+    [MSG_PRESET_GBA] = "GBA",
     [MSG_PRESET_SP] = "GBA SP",
+    [MSG_PRESET_MICRO] = "GB Micro",
     [MSG_PRESET_FASTEST] = "Fastest",
     [MSG_SIZE_100] = "Original",
     [MSG_SIZE_150] = "150%",
@@ -101,8 +108,8 @@
     [MSG_BLEND_ON] = "On",
     [MSG_BLEND_AUTO] = "Auto",
     [MSG_COLOR_OFF] = "Off",
-    [MSG_COLOR_GPSP] = "gpSP",
-    [MSG_COLOR_RETRO] = "Retro",
+    [MSG_COLOR_BALANCED] = "Balanced",
+    [MSG_COLOR_MICRO] = "GB Micro",
     [MSG_COLOR_SP] = "GBA SP",
     [MSG_COLOR_GBA] = "GBA",
     [MSG_SPEED_FRAMESKIP] = "Frameskip : %s",
@@ -238,6 +245,8 @@
     [MSG_BROWSER_SAVED] = "Saved game: yes",
     [MSG_BROWSER_NOT_SAVED] = "Saved game: no",
     [MSG_NOTICE_CAPTURE] = "Screenshot saved",
+    [MSG_NOTICE_BACKLIGHT] = "This PSP does not allow it",
+    [MSG_BACKLIGHT_SYSTEM] = "PSP",
     [MSG_NO_GAME] = "No game loaded",
     [MSG_DAYW_0] = "Sun",
     [MSG_DAYW_1] = "Mon",

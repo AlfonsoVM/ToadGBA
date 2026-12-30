@@ -19,28 +19,12 @@
  */
 
 #include "common.h"
-#include "gba_cc_lut.h"
 #include "volume_icon.c"
 
-// Optimized color correction lookup tables (dynamically allocated)
-static u16 *gpsp_color_lut   = NULL;
-static u16 *retro_color_lut  = NULL;
-static u16 *agb101_color_lut = NULL;  // GBA SP AGS-101 backlit screen
-static u16 *lcd_dim_lut      = NULL;  // Original GBA unlit LCD
-static u16 *combined_lut     = NULL;  // Merged color+brightness LUT (single scanline pass)
-static u8 color_luts_initialized = 0;
-static u8 lut_is_identity    = 0;     // 1 when combined_lut is identity (all settings neutral)
-// Per-channel LUTs: 32 bytes each (~6 cache lines total), stay hot across all 160 scanlines.
-// Active when adjustments are channel-separable (no saturation, no color correction, no RGB boost).
-// Covers the common "just tweaked brightness/contrast/colortemp" case without 64 KB LUT thrash.
-static u8 chan_lut_r[32];
-static u8 chan_lut_g[32];
-static u8 chan_lut_b[32];
-static u8 lut_is_separable   = 0;    // 1 = use chan_lut_r/g/b instead of combined_lut
 static u8 gpu_tex_is_2x      = 0;     // 1 when GPU texture is pointing at scale2x_buffer
 
-// Forward declaration
-void rebuild_combined_lut(void);
+// The colors that are drawn (see update_screen_palette)
+static u16 __attribute__((aligned(64))) screen_palette[512];
 
 // Global function pointers
 void (*update_screen)(void);
@@ -1197,7 +1181,7 @@ static void order_layers(u8 layer_flags);
 
 
 #define render_scanline_extra_variables_base_normal(bg_type)                  \
-  u16 *palette = palette_ram                                                  \
+  u16 *palette = screen_palette                                               \
 
 #define render_scanline_extra_variables_base_alpha(bg_type)                   \
   u32 bg_combine = color_combine_mask(5);                                     \
@@ -1239,8 +1223,45 @@ static u32 ALIGN_DATA blend_palette[256];
 
 typedef u32 __attribute__((may_alias)) PixelPair;
 
-// Not zero if any color, also of the OBJs, has the bit that the screen does not use
-static u32 palette_high_bits;
+static u32 blend_palette_is_old = 1;
+
+// The palette with the color options, and without the bit that the screen does not use.
+// The game can not change its palette without drawing the pending lines before, so this
+// is only looked at once for each group of lines, and costs nothing for each pixel.
+
+static void update_screen_palette(void)
+{
+  static u32 ALIGN_DATA last_palette[256];
+  static u32 last_table_version = 0;
+  const PixelPair *source = (const PixelPair *)palette_ram;
+  PixelPair *dest = (PixelPair *)screen_palette;
+  const u32 is_new_table = (color_table_version != last_table_version);
+  u32 i;
+
+  if (is_color_table_used == 0)
+  {
+    for (i = 0; i < 256; i++)
+      dest[i] = source[i] & 0x7FFF7FFF;
+  }
+  else
+  {
+    for (i = 0; i < 256; i++)
+    {
+      const u32 colors = source[i];
+
+      if ((colors != last_palette[i]) || (is_new_table != 0))
+      {
+        dest[i] = (u32)color_table[colors & 0x7FFF] | ((u32)color_table[(colors >> 16) & 0x7FFF] << 16);
+        last_palette[i] = colors;
+      }
+    }
+
+    last_table_version = color_table_version;
+  }
+
+  palette_update = 0;
+  blend_palette_is_old = 1;
+}
 
 static void update_blend_palette(u32 blend_a, u32 is_add)
 {
@@ -1248,24 +1269,17 @@ static void update_blend_palette(u32 blend_a, u32 is_add)
   static u32 last_is_add = 0;
   u32 i;
 
-  if ((palette_update == 0) && (blend_a == last_blend_a) && (is_add == last_is_add))
+  if ((blend_palette_is_old == 0) && (blend_a == last_blend_a) && (is_add == last_is_add))
     return;
-
-  palette_high_bits = 0;
-
-  for (i = 256; i < 512; i += 2)
-    palette_high_bits |= *(PixelPair *)(palette_ram + i);
 
   for (i = 0; i < 256; i++)
   {
-    u32 color = palette_ram[i];
-    palette_high_bits |= color;
+    u32 color = screen_palette[i];
     color = ((color | (color << 16)) & 0x03E07C1F) * blend_a;
     blend_palette[i] = (is_add != 0) ? ((color >> 4) & 0x03E07C1F) : color;
   }
 
-  palette_high_bits &= 0x80008000;
-  palette_update = 0;
+  blend_palette_is_old = 0;
   last_blend_a = blend_a;
   last_is_add = is_add;
 }
@@ -1364,7 +1378,7 @@ render_scanline_text_builder(transparent, direct_add);
 
 
 #define affine_render_bg_pixel_normal()                                       \
-  current_pixel = palette_ram[0]                                              \
+  current_pixel = screen_palette[0]                                           \
 
 #define affine_render_bg_pixel_alpha()                                        \
   current_pixel = bg_combine                                                  \
@@ -1763,7 +1777,7 @@ render_scanline_affine_builder(transparent, direct_add);
 
 
 #define bitmap_render_pixel_mode3(alpha_op)                                   \
-  *dest_ptr = current_pixel                                                   \
+  *dest_ptr = (is_color_table_used != 0) ? color_table[current_pixel & 0x7FFF] : current_pixel \
 
 #define bitmap_render_pixel_mode4(alpha_op)                                   \
   tile_expand_base_##alpha_op##_mode4(0)                                      \
@@ -1872,7 +1886,7 @@ render_scanline_affine_builder(transparent, direct_add);
   u16 *src_ptr = (u16 *)vram                                                  \
 
 #define render_scanline_vram_setup_mode4()                                    \
-  u16 *palette = palette_ram;                                                 \
+  u16 *palette = screen_palette;                                              \
   u8 *src_ptr;                                                                \
   if ((pIO_REG(REG_DISPCNT) & 0x10) != 0)                                     \
   {                                                                           \
@@ -2344,7 +2358,7 @@ BitmapLayerRenderStruct bitmap_mode_renderers[3] =
 // Build obj rendering functions
 
 #define render_scanline_obj_extra_variables_normal(bg_type)                   \
-  u16 *palette = palette_ram + 256                                            \
+  u16 *palette = screen_palette + 256                                         \
 
 #define render_scanline_obj_extra_variables_color()                           \
   u32 dest;                                                                   \
@@ -2726,7 +2740,7 @@ static void order_layers(u8 layer_flags)
 
 
 #define fill_line_color_normal()                                              \
-  color = palette_ram[color]                                                  \
+  color = screen_palette[color]                                               \
 
 #define fill_line_color_alpha()                                               \
 
@@ -2762,7 +2776,7 @@ fill_line_builder(color32);
 // Alpha blend two pixels (pixel_top and pixel_bottom).
 
 #define blend_pixel()                                                         \
-  pixel_bottom = palette_ram[(pixel_pair >> 16) & 0x1FF];                     \
+  pixel_bottom = screen_palette[(pixel_pair >> 16) & 0x1FF];                  \
   pixel_bottom = (pixel_bottom | (pixel_bottom << 16)) & 0x03E07C1F;          \
   pixel_top = ((pixel_top * blend_a) + (pixel_bottom * blend_b)) >> 4;        \
 
@@ -2771,7 +2785,7 @@ fill_line_builder(color32);
 // The operation is optimized towards saturation not occuring.
 
 #define blend_saturate_pixel()                                                \
-  pixel_bottom = palette_ram[(pixel_pair >> 16) & 0x1FF];                     \
+  pixel_bottom = screen_palette[(pixel_pair >> 16) & 0x1FF];                  \
   pixel_bottom = (pixel_bottom | (pixel_bottom << 16)) & 0x03E07C1F;          \
   pixel_top = ((pixel_top * blend_a) + (pixel_bottom * blend_b)) >> 4;        \
   if ((pixel_top & 0x04008020) != 0)                                          \
@@ -2809,7 +2823,7 @@ fill_line_builder(color32);
   pixel_top = (pixel_top >> 16) | pixel_top;                                  \
 
 #define expand_pixel(expand_type, pixel_source)                               \
-  pixel_top = palette_ram[pixel_source & 0x1FF];                              \
+  pixel_top = screen_palette[pixel_source & 0x1FF];                           \
   effect_window_##expand_type(pixel_source, pixel_top);                       \
   expand_pixel_no_dest(expand_type, pixel_source);                            \
   *screen_dest_ptr = pixel_top;                                               \
@@ -2841,10 +2855,10 @@ fill_line_builder(color32);
        (((screen_src_ptr[0] | screen_src_ptr[1] |                             \
           screen_src_ptr[2] | screen_src_ptr[3]) & 0x00000200) == 0))         \
       {                                                                       \
-        screen_dest_ptr[0] = palette_ram[screen_src_ptr[0] & 0x1FF];          \
-        screen_dest_ptr[1] = palette_ram[screen_src_ptr[1] & 0x1FF];          \
-        screen_dest_ptr[2] = palette_ram[screen_src_ptr[2] & 0x1FF];          \
-        screen_dest_ptr[3] = palette_ram[screen_src_ptr[3] & 0x1FF];          \
+        screen_dest_ptr[0] = screen_palette[screen_src_ptr[0] & 0x1FF];       \
+        screen_dest_ptr[1] = screen_palette[screen_src_ptr[1] & 0x1FF];       \
+        screen_dest_ptr[2] = screen_palette[screen_src_ptr[2] & 0x1FF];       \
+        screen_dest_ptr[3] = screen_palette[screen_src_ptr[3] & 0x1FF];       \
         screen_src_ptr += 4;                                                  \
         screen_dest_ptr += 4;                                                 \
         i += 4;                                                               \
@@ -2868,7 +2882,7 @@ fill_line_builder(color32);
   }                                                                           \
   else                                                                        \
   {                                                                           \
-    *screen_dest_ptr = palette_ram[pixel_source & 0x1FF];                     \
+    *screen_dest_ptr = screen_palette[pixel_source & 0x1FF];                  \
     effect_window_##expand_type(pixel_source, *screen_dest_ptr);              \
   }                                                                           \
 
@@ -2897,7 +2911,7 @@ fill_line_builder(color32);
   }                                                                           \
   else                                                                        \
   {                                                                           \
-    *screen_dest_ptr = palette_ram[pixel_pair & 0x1FF];                       \
+    *screen_dest_ptr = screen_palette[pixel_pair & 0x1FF];                    \
   }                                                                           \
 
 #define expand_loop_partial_alpha(alpha_expand, expand_type)                  \
@@ -3152,7 +3166,7 @@ static u32 render_layers_direct_blend(u16 *scanline, u32 start, u32 end, u32 ena
   // The lowest layer only has the backdrop below it. If that is not target B, or adds
   // nothing because it is black, the layer keeps its colors even if it is target A.
   u32 blend_a = pIO_REG(REG_BLDALPHA) & 0x1F;
-  u32 is_black = ((palette_ram[0] & 0x7FFF) == 0);
+  u32 is_black = ((screen_palette[0] & 0x7FFF) == 0);
   u32 is_lowest = 1;
   u32 is_dark_possible = 0;
   u32 lowest_is_dark = 0;
@@ -3180,9 +3194,6 @@ static u32 render_layers_direct_blend(u16 *scanline, u32 start, u32 end, u32 ena
           return 0;
 
         update_blend_palette(blend_a, (pIO_REG(REG_BLDALPHA) & 0x1F00) >= 0x1000);
-
-        if (palette_high_bits != 0)
-          return 0;
 
         lowest_is_dark = 1;
       }
@@ -3360,7 +3371,7 @@ static u32 render_layers_direct_blend(u16 *scanline, u32 start, u32 end, u32 ena
   }                                                                           \
   else                                                                        \
   {                                                                           \
-    u32 pixel_top = palette_ram[0];                                           \
+    u32 pixel_top = screen_palette[0];                                        \
     if ((bldcnt & WINDOW_INSIDE) != 0) pixel_top = 0;                         \
                                                                               \
     switch ((bldcnt >> 6) & 0x03)                                             \
@@ -3961,63 +3972,6 @@ static void render_scanline(void)
     }
   }
 
-  // Apply color correction + brightness. Three paths, fastest to slowest:
-  //
-  // 1. Identity  — all sliders neutral, no color correction: nothing to do. The GE does
-  //    not use the alpha bit of screen_texture, it always draws it without blending or
-  //    with fixed weights.
-  //
-  // 2. Separable — brightness/contrast/colortemp only (no saturation, no color correction,
-  //    no RGB boost): per-channel 32-byte LUTs (96 bytes total) that fit in a few cache
-  //    lines and stay hot across all 160 scanlines.
-  //
-  // 3. Full LUT  — saturation or color correction active: 64 KB combined_lut with
-  //    software prefetch to overlap cache-miss latency, processed as u32 pairs.
-  {
-    u32 *row32 = (u32 *)screen_offset;
-
-    if (lut_is_identity)
-    {
-      // Opt 1: the line is ready
-    }
-    else if (lut_is_separable)
-    {
-      // Opt 2: cache-hot per-channel LUTs, u32 pairs
-      for (u32 x = 0; x < 120; x++)
-      {
-        u32 pair = row32[x];
-        u32 lo   = pair        & 0x7FFF;
-        u32 hi   = (pair >> 16) & 0x7FFF;
-        u32 o_lo = ((u32)chan_lut_r[(lo >> 10) & 0x1F] << 10)
-                 | ((u32)chan_lut_g[(lo >>  5) & 0x1F] <<  5)
-                 |  (u32)chan_lut_b[ lo        & 0x1F]
-                 | 0x8000u;
-        u32 o_hi = ((u32)chan_lut_r[(hi >> 10) & 0x1F] << 10)
-                 | ((u32)chan_lut_g[(hi >>  5) & 0x1F] <<  5)
-                 |  (u32)chan_lut_b[ hi        & 0x1F]
-                 | 0x8000u;
-        row32[x] = o_lo | (o_hi << 16);
-      }
-    }
-    else if (combined_lut)
-    {
-      // Opt 3: full 64 KB LUT — u32 pairs + prefetch to hide cache-miss latency.
-      // Prefetch LUT entries for a pair 4 positions ahead while processing current pair.
-      for (u32 x = 0; x < 120; x++)
-      {
-        if (x + 4 < 120)
-        {
-          u32 ahead = row32[x + 4];
-          __builtin_prefetch(&combined_lut[ ahead        & 0x7FFF], 0, 0);
-          __builtin_prefetch(&combined_lut[(ahead >> 16) & 0x7FFF], 0, 0);
-        }
-        u32 pair = row32[x];
-        u32 lo   = pair        & 0x7FFF;
-        u32 hi   = (pair >> 16) & 0x7FFF;
-        row32[x] = (u32)combined_lut[lo] | ((u32)combined_lut[hi] << 16);
-      }
-    }
-  }
 }
 
 #undef io_registers
@@ -4059,6 +4013,9 @@ void render_pending_lines(void)
   u32 lines = pending_lines;
 
   pending_lines = 0;
+
+  if (palette_update != 0)
+    update_screen_palette();
 
   for (; lines > 0; lines--, line++)
   {
@@ -4118,283 +4075,6 @@ void update_scanline(void)
   affine_reference_y[1] += *((s16 *)io_registers + REG_BG3PD);
 }
 
-// Initialize color correction lookup tables (call once at startup)
-void init_color_correction_luts(void)
-{
-  if (color_luts_initialized)
-    return;
-    
-  if (!gpsp_color_lut)   gpsp_color_lut   = (u16*)safe_malloc(32768 * sizeof(u16));
-  if (!retro_color_lut)  retro_color_lut  = (u16*)safe_malloc(32768 * sizeof(u16));
-  if (!agb101_color_lut) agb101_color_lut = (u16*)safe_malloc(32768 * sizeof(u16));
-  if (!lcd_dim_lut)      lcd_dim_lut      = (u16*)safe_malloc(32768 * sizeof(u16));
-  if (!combined_lut)     combined_lut     = (u16*)safe_malloc(32768 * sizeof(u16));
-    
-  // --- GPSP color correction ---
-  for (int rgb555 = 0; rgb555 < 32768; rgb555++)
-  {
-    u32 r = (rgb555 >> 10) & 0x1F;
-    u32 g = (rgb555 >> 5)  & 0x1F;
-    u32 b =  rgb555        & 0x1F;
-    
-    u32 r8 = (r << 3) | (r >> 2);
-    u32 g8 = (g << 3) | (g >> 2);
-    u32 b8 = (b << 3) | (b >> 2);
-    
-    u32 r_new = (205 * r8 + 61 * g8) >> 8;
-    u32 g_new = (32 * r8 + 170 * g8 + 54 * b8) >> 8;
-    u32 b_new = (50 * r8 + 19 * g8 + 186 * b8) >> 8;
-    
-    r_new = (r_new > 255) ? 255 : r_new;
-    g_new = (g_new > 255) ? 255 : g_new;
-    b_new = (b_new > 255) ? 255 : b_new;
-    
-    gpsp_color_lut[rgb555] = ((r_new >> 3) << 10) | ((g_new >> 3) << 5) | (b_new >> 3) | 0x8000;
-  }
-  
-  // --- Retro correction (original unlit GBA feel) ---
-  for (int rgb555 = 0; rgb555 < 32768; rgb555++)
-  {
-    u16 r = (rgb555 >> 10) & 0x1F;
-    u16 g = (rgb555 >> 5)  & 0x1F;
-    u16 b =  rgb555        & 0x1F;
-    
-    r = (r * 22) >> 5;
-    g = (g * 24) >> 5;
-    b = (b * 20) >> 5;
-    
-    if (g < 28) g += 2;
-    if (r < 29) r += 1;
-    
-    retro_color_lut[rgb555] = (r << 10) | (g << 5) | b | 0x8000;
-  }
-
-  // --- AGS-101 (GBA SP backlit screen — vivid, slightly cooler) ---
-  for (int rgb555 = 0; rgb555 < 32768; rgb555++)
-  {
-    u32 r = (rgb555 >> 10) & 0x1F;
-    u32 g = (rgb555 >> 5)  & 0x1F;
-    u32 b =  rgb555        & 0x1F;
-
-    u32 r8 = (r << 3) | (r >> 2);
-    u32 g8 = (g << 3) | (g >> 2);
-    u32 b8 = (b << 3) | (b >> 2);
-
-    // Empirical matrix based on AGS-101 screen measurements
-    u32 r_n = (r8 * 240 + g8 * 16) >> 8;
-    u32 g_n = (g8 * 220 + b8 * 36) >> 8;
-    u32 b_n = (b8 * 230 + r8 * 26) >> 8;
-
-    r_n = (r_n > 255) ? 255 : r_n;
-    g_n = (g_n > 255) ? 255 : g_n;
-    b_n = (b_n > 255) ? 255 : b_n;
-
-    agb101_color_lut[rgb555] = ((r_n >> 3) << 10) | ((g_n >> 3) << 5) | (b_n >> 3) | 0x8000;
-  }
-
-  // --- LCD dim (original GBA without backlight — dark, greenish, low contrast) ---
-  for (int rgb555 = 0; rgb555 < 32768; rgb555++)
-  {
-    u32 r = (rgb555 >> 10) & 0x1F;
-    u32 g = (rgb555 >> 5)  & 0x1F;
-    u32 b =  rgb555        & 0x1F;
-
-    r = (r * 18) >> 5;   // ~56% brightness
-    g = (g * 20) >> 5;   // ~62% brightness, greener
-    b = (b * 14) >> 5;   // ~44% brightness, less blue
-
-    if (g < 30) g = (g * 34) >> 5;  // Characteristic greenish tint
-
-    r = (r > 31) ? 31 : r;
-    g = (g > 31) ? 31 : g;
-    b = (b > 31) ? 31 : b;
-
-    lcd_dim_lut[rgb555] = (r << 10) | (g << 5) | b | 0x8000;
-  }
-
-  color_luts_initialized = 1;
-
-  // Build initial combined LUT (color off + default brightness)
-  rebuild_combined_lut();
-}
-
-// Rebuild the combined color+brightness+contrast+saturation+colortemp LUT.
-// Call whenever any visual option changes. Single pass per scanline.
-void rebuild_combined_lut(void)
-{
-  if (!combined_lut)
-    combined_lut = (u16*)safe_malloc(32768 * sizeof(u16));
-
-  // Select source color correction LUT (NULL = identity)
-  u16 *src = NULL;
-  switch (option_color_correction) {
-    case COLOR_CORRECTION_GPSP:    src = gpsp_color_lut;   break;
-    case COLOR_CORRECTION_RETRO:   src = retro_color_lut;  break;
-    case COLOR_CORRECTION_AGS101:  src = agb101_color_lut; break;
-    case COLOR_CORRECTION_LCD_DIM: src = lcd_dim_lut;      break;
-    default: src = NULL; break;
-  }
-
-  // Pre-compute adjustment factors in 8.8 fixed point
-  // Brightness: 4->256 (neutral), 0->128, 8->384
-  u32 bright_factor = 128 + (option_brightness * 32);
-
-  // Contrast: 4->neutral, 0->flat, 8->high
-  // Applied as: out = (in - 128) * factor + 128
-  // factor: 4->256, 0->128 (soft), 8->384 (punchy)
-  u32 contrast_factor = 128 + (option_contrast * 32);
-
-  // Saturation: 8->neutral, 0->grayscale, 16->vivid
-  // factor 0..256: 0=full grayscale, 256=neutral, 512=double sat
-  u32 sat_factor = option_saturation * 32; // 0->0, 8->256, 16->512
-
-  // Color temperature: 8->neutral, 0->warm (boost R, cut B), 16->cool (cut R, boost B)
-  // Each step = COLORTEMP_STEP units in 8-bit space; max shift ±(8 * COLORTEMP_STEP).
-  s32 temp_r = (s32)(option_colortemp - 8) * (-COLORTEMP_STEP); // warm=+R, cool=-R
-  s32 temp_b = (s32)(option_colortemp - 8) * ( COLORTEMP_STEP); // warm=-B, cool=+B
-
-  u8 all_neutral = (option_brightness == BRIGHTNESS_DEFAULT &&
-                    option_contrast   == CONTRAST_DEFAULT   &&
-                    option_saturation == SATURATION_DEFAULT &&
-                    option_colortemp  == COLORTEMP_DEFAULT  &&
-                    option_color_r    == COLOR_RGB_DEFAULT  &&
-                    option_color_g    == COLOR_RGB_DEFAULT  &&
-                    option_color_b    == COLOR_RGB_DEFAULT);
-
-  // Is the adjustment channel-separable?
-  // True when: no color correction LUT, no saturation mixing, no cross-channel RGB boost.
-  // Brightness, contrast, and colortemp all operate independently per channel.
-  u8 separable = (!src &&
-                  option_saturation == SATURATION_DEFAULT &&
-                  option_color_r    == COLOR_RGB_DEFAULT  &&
-                  option_color_g    == COLOR_RGB_DEFAULT  &&
-                  option_color_b    == COLOR_RGB_DEFAULT);
-
-  // Fast path: no color correction, all sliders neutral → LUT is just (i | 0x8000).
-  // Mark as identity so the per-scanline loop can use a cheaper OR instead of a lookup.
-  lut_is_identity  = (all_neutral && !src);
-  lut_is_separable = (!lut_is_identity && separable);
-
-  // Separable path: build 3×32-byte per-channel LUTs (96 bytes total, cache-hot).
-  // Covers the common "only brightness/contrast/colortemp tweaked" scenario.
-  if (lut_is_separable)
-  {
-    for (int i = 0; i < 32; i++)
-    {
-      // Expand 5-bit channel value to 8-bit
-      s32 val_r = (i * 255) / 31;
-      s32 val_g = val_r;
-      s32 val_b = val_r;
-
-      // Brightness
-      if (option_brightness != BRIGHTNESS_DEFAULT) {
-        val_r = (val_r * (s32)bright_factor) >> 8;
-        val_g = (val_g * (s32)bright_factor) >> 8;
-        val_b = (val_b * (s32)bright_factor) >> 8;
-      }
-
-      // Contrast
-      if (option_contrast != CONTRAST_DEFAULT) {
-        val_r = (((val_r - 128) * (s32)contrast_factor) >> 8) + 128;
-        val_g = (((val_g - 128) * (s32)contrast_factor) >> 8) + 128;
-        val_b = (((val_b - 128) * (s32)contrast_factor) >> 8) + 128;
-      }
-
-      // Color temperature (different per channel)
-      if (option_colortemp != COLORTEMP_DEFAULT) {
-        val_r += temp_r;
-        val_b += temp_b;
-      }
-
-      // Clamp and compress back to 5-bit
-      chan_lut_r[i] = (u8)((val_r < 0 ? 0 : val_r > 255 ? 255 : val_r) >> 3);
-      chan_lut_g[i] = (u8)((val_g < 0 ? 0 : val_g > 255 ? 255 : val_g) >> 3);
-      chan_lut_b[i] = (u8)((val_b < 0 ? 0 : val_b > 255 ? 255 : val_b) >> 3);
-    }
-    return;  // channel LUTs built — combined_lut not needed for this case
-  }
-
-  for (int i = 0; i < 32768; i++)
-  {
-    // Step 1: apply color correction LUT (or identity)
-    u16 c = src ? src[i] : (u16)(i | 0x8000);
-
-    if (all_neutral && !src) {
-      combined_lut[i] = c;
-      continue;
-    }
-
-    // Extract to 0-255 range for math
-    s32 r = (((c >> 10) & 0x1F) * 255) / 31;
-    s32 g = (((c >>  5) & 0x1F) * 255) / 31;
-    s32 b = (( c        & 0x1F) * 255) / 31;
-
-    // Step 2: Brightness
-    if (option_brightness != BRIGHTNESS_DEFAULT) {
-      r = (r * (s32)bright_factor) >> 8;
-      g = (g * (s32)bright_factor) >> 8;
-      b = (b * (s32)bright_factor) >> 8;
-    }
-
-    // Step 3: Contrast — pivot around midpoint 128
-    if (option_contrast != CONTRAST_DEFAULT) {
-      r = (((r - 128) * (s32)contrast_factor) >> 8) + 128;
-      g = (((g - 128) * (s32)contrast_factor) >> 8) + 128;
-      b = (((b - 128) * (s32)contrast_factor) >> 8) + 128;
-    }
-
-    // Step 4: Saturation — blend toward luminance
-    if (option_saturation != SATURATION_DEFAULT) {
-      // Rec.601 luminance weights
-      s32 luma = (r * 77 + g * 150 + b * 29) >> 8;
-      r = luma + (((r - luma) * (s32)sat_factor) >> 8);
-      g = luma + (((g - luma) * (s32)sat_factor) >> 8);
-      b = luma + (((b - luma) * (s32)sat_factor) >> 8);
-    }
-
-    // Step 5: Color temperature
-    if (option_colortemp != COLORTEMP_DEFAULT) {
-      r += temp_r;
-      b += temp_b;
-    }
-
-    // Step 6: Selective color boost (option 0-8, 4=neutral)
-    // Only boosts/cuts pixels where that channel is dominant over the others.
-    // Gray/neutral pixels are unaffected; already-red pixels become more/less vivid.
-    // boost = (option - 4) as signed offset in [0..256] units.
-    // Applied as: excess = channel - avg(other two); out = channel + excess * boost / 256
-    if (option_color_r != COLOR_RGB_DEFAULT) {
-      s32 excess = r - ((g + b) >> 1);
-      if (excess > 0) {
-        s32 boost = (s32)option_color_r - 4; // -4..+4
-        r += (excess * boost * 32) >> 8;     // scale: 32/256 ≈ 12% per step
-      }
-    }
-    if (option_color_g != COLOR_RGB_DEFAULT) {
-      s32 excess = g - ((r + b) >> 1);
-      if (excess > 0) {
-        s32 boost = (s32)option_color_g - 4;
-        g += (excess * boost * 32) >> 8;
-      }
-    }
-    if (option_color_b != COLOR_RGB_DEFAULT) {
-      s32 excess = b - ((r + g) >> 1);
-      if (excess > 0) {
-        s32 boost = (s32)option_color_b - 4;
-        b += (excess * boost * 32) >> 8;
-      }
-    }
-
-    // Clamp to 0-255
-    r = r < 0 ? 0 : r > 255 ? 255 : r;
-    g = g < 0 ? 0 : g > 255 ? 255 : g;
-    b = b < 0 ? 0 : b > 255 ? 255 : b;
-
-    // Pack back to RGB555
-    combined_lut[i] = (u16)(((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3) | 0x8000);
-  }
-}
-
 void init_video(int devkit_version)
 {
   disp_frame = (void *)0;
@@ -4434,8 +4114,9 @@ void init_video(int devkit_version)
 
   load_volume_icon(devkit_version);
   
-  // Initialize color correction lookup tables for performance
-  init_color_correction_luts();
+  // Now, before the games take the memory
+  color_table = (u16 *)safe_malloc(32768 * sizeof(u16));
+  update_color_table();
   
 }
 
@@ -5164,19 +4845,6 @@ static void generate_display_list_stretch(void)
   generate_display_list_2x_for_rect(dx, dy, dw, dh);
 }
 
-
-// The color options, for the menu. The lines of the game do this on their own.
-
-static u16 apply_color_options(u32 color)
-{
-  if (lut_is_identity || !(lut_is_separable || combined_lut))
-    return color;
-
-  if (lut_is_separable)
-    return ((u32)chan_lut_r[(color >> 10) & 0x1F] << 10) | ((u32)chan_lut_g[(color >> 5) & 0x1F] << 5) | (u32)chan_lut_b[color & 0x1F];
-
-  return combined_lut[color & 0x7FFF];
-}
 
 // A copy of a screen without the color options that it was drawn with: colors that give
 // the same ones with these options. NULL if there is not enough memory.

@@ -67,19 +67,11 @@ u32 sleep_flag = 0;
 
 u32 synchronize_flag = 1;
 u32 psp_fps_debug = 0;
-u32 option_color_correction = COLOR_CORRECTION_OFF;
-u32 option_brightness = BRIGHTNESS_DEFAULT;
-u32 option_contrast   = CONTRAST_DEFAULT;
-u32 option_saturation = SATURATION_DEFAULT;
-u32 option_colortemp  = COLORTEMP_DEFAULT;
 u32 option_grid       = GRID_DEFAULT;
 u32 option_frame_blend = 0;  // 0 = off, 1 = on, 2 = auto (only if the game flickers)
 
 // Number of the GBA frame that is being emulated, drawn or not
 u32 emulated_frame = 0;
-u32 option_color_r    = COLOR_RGB_DEFAULT;
-u32 option_color_g    = COLOR_RGB_DEFAULT;
-u32 option_color_b    = COLOR_RGB_DEFAULT;
 u32 option_button_mapping = 0;  // 0 = X/O (X confirm, O cancel), 1 = O/X (O confirm, X cancel)
 u32 option_resume_on_boot = 0;  // 0 = off, 1 = on
 u32 option_auto_save_state = 0; // 0 = off, 1 = on
@@ -565,8 +557,8 @@ static void clear_old_text(void)
   if (frames_to_clear != 0)
   {
     frames_to_clear--;
-    print_string("            ", 0, 0, COLOR15_BLACK, COLOR15_BLACK);
-    print_string("            ", 0, 12, COLOR15_BLACK, COLOR15_BLACK);
+    print_string("      ", 0, 0, COLOR15_BLACK, COLOR15_BLACK);
+    print_string("      ", 0, 12, COLOR15_BLACK, COLOR15_BLACK);
   }
 }
 
@@ -615,8 +607,8 @@ static void synchronize(void)
     if (psp_fps_debug != 0)
     {
       char print_buffer[80];
-      sprintf(print_buffer, "%02ld(%02ld) ",
-              (long)fps, (long)frames_drawn);
+      // Six columns are the black bar at the left of the image at 170%
+      sprintf(print_buffer, "%3ld/%02ld", (long)fps, (long)frames_drawn);
       print_string(print_buffer, 0, 0, COLOR15_WHITE, COLOR15_BLACK);
     }
   }
@@ -624,7 +616,7 @@ static void synchronize(void)
   if (!synchronize_flag)
   {
     char turbo_msg[32];
-    sprintf(turbo_msg, "%s %lux", MSG[MSG_TURBO], fast_forward_speed + 2);
+    sprintf(turbo_msg, "%s %lux ", MSG[MSG_TURBO], fast_forward_speed + 2);
 
     if (psp_fps_debug != 0)
 	{
@@ -925,6 +917,10 @@ static void setup_main(void)
     enable_home_menu = 1;
 
   load_config_file();
+  load_picture_config_file();
+
+  if (option_backlight != BACKLIGHT_SYSTEM)
+    update_backlight();
 
   setup_callbacks();
   sceImposeSetHomePopup(enable_home_menu ^ 1);
@@ -1092,6 +1088,7 @@ void quit(void)
   
   update_backup_immediately();
   save_config_file();
+  restore_backlight();
 
   sound_term();
   memory_term();
@@ -1176,6 +1173,10 @@ static int power_callback(int unknown, int powerInfo, void *arg)
   if ((powerInfo & PSP_POWER_CB_RESUME_COMPLETE) != 0)
   {
     psp_sound_frequency(SOUND_SAMPLES, SOUND_FREQUENCY);
+
+    // The PSP wakes up with its own light
+    if (option_backlight != BACKLIGHT_SYSTEM)
+      update_backlight();
 
     sleep_flag = 0;
   }

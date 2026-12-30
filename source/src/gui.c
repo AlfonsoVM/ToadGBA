@@ -340,6 +340,8 @@ void _flush_cache(void)
 }
 
 
+static s32 save_picture_config_file(void);
+
 /*-----------------------------------------------------------------------------
   File browser
 -----------------------------------------------------------------------------*/
@@ -1065,7 +1067,9 @@ typedef struct
   const char *text;           // with the format of the value, if it has one
   u32 help;
   u32 *value;
+  s32 min;
   u32 num_values;
+  u32 step;
   const char **value_names;   // NULL if the value is a number
   void (*changed)(void);
   MenuType *sub_menu;
@@ -1080,13 +1084,15 @@ struct _MenuType
 };
 
 #define CHOICE(text, help, value, names, changed)                             \
-  { MSG[text], help, value, sizeof(names) / sizeof(names[0]), names, changed, NULL, ACTION_NONE, 0 }
+  { MSG[text], help, value, 0, sizeof(names) / sizeof(names[0]), 1, names, changed, NULL, ACTION_NONE, 0 }
 #define NUMBER(text, help, value, max, changed)                               \
-  { MSG[text], help, value, (max) + 1, NULL, changed, NULL, ACTION_NONE, 0 }
+  { MSG[text], help, value, 0, (max) + 1, 1, NULL, changed, NULL, ACTION_NONE, 0 }
+#define SLIDER(text, help, value, min, max, step, changed)                    \
+  { MSG[text], help, (u32 *)value, min, (((max) - (min)) / (step)) + 1, step, NULL, changed, NULL, ACTION_NONE, 0 }
 #define SUBMENU(text, help, menu)                                             \
-  { MSG[text], help, NULL, 0, NULL, NULL, &menu, ACTION_NONE, 0 }
+  { MSG[text], help, NULL, 0, 0, 1, NULL, NULL, &menu, ACTION_NONE, 0 }
 #define ACTION(text, help, action)                                            \
-  { MSG[text], help, NULL, 0, NULL, NULL, NULL, action, 0 }
+  { MSG[text], help, NULL, 0, 0, 1, NULL, NULL, NULL, action, 0 }
 
 #define MENU_OPTIONS_MAX 16
 #define MENU_LEVELS_MAX  8
@@ -1156,28 +1162,35 @@ static char filename_buffer[MAX_PATH];
 #define PICTURE_SIZE_CUSTOM SCALED_USER
 #define PICTURE_SIZE_ASPECT 7
 
+// A preset also puts the levels of the colors in their place, except brightness
 typedef struct
 {
   u8 filter;
   u8 grid;
   u8 frame_blend;
   u8 color;
+  u8 brightness;
 } PicturePreset;
 
-// The first one is for any other combination
+// The first one is for any other combination. The screens of the consoles have the
+// grid that can be seen in them, and more brightness to make up for its lines.
 static const PicturePreset picture_preset[] =
 {
-  { 0, 0, 0, 0 },
-  { FILTER_SHARP_BILINEAR, 0, 2, COLOR_CORRECTION_OFF },
-  { FILTER_SHARP_BILINEAR, 2, 2, COLOR_CORRECTION_OFF },
-  { FILTER_SHARP_BILINEAR, 1, 2, COLOR_CORRECTION_AGS101 },
-  { FILTER_BILINEAR,       0, 0, COLOR_CORRECTION_OFF }
+  { 0, 0, 0, 0, 0 },
+  { FILTER_SHARP_BILINEAR, 0, 2, COLOR_PROFILE_BALANCED, 100 },
+  { FILTER_SHARP_BILINEAR, 2, 2, COLOR_PROFILE_GBA, 116 },
+  { FILTER_SHARP_BILINEAR, 1, 2, COLOR_PROFILE_SP, 108 },
+  { FILTER_SHARP_BILINEAR, 1, 2, COLOR_PROFILE_MICRO, 110 },
+  { FILTER_BILINEAR,       0, 0, COLOR_PROFILE_OFF, 100 }
 };
 
 #define PICTURE_PRESETS (sizeof(picture_preset) / sizeof(picture_preset[0]))
 
 static void update_picture_menu(void)
 {
+  const u32 are_levels_normal = (option_contrast == COLOR_LEVEL_DEFAULT) && (option_saturation == COLOR_LEVEL_DEFAULT) &&
+   (option_temperature == 0) && (option_color_r == COLOR_LEVEL_DEFAULT) && (option_color_g == COLOR_LEVEL_DEFAULT) &&
+   (option_color_b == COLOR_LEVEL_DEFAULT);
   u32 i;
 
   menu_picture_size = (option_aspect_ratio != 0) ? (PICTURE_SIZE_ASPECT - option_aspect_ratio) : option_screen_scale;
@@ -1186,7 +1199,8 @@ static void update_picture_menu(void)
   for (i = 1; i < PICTURE_PRESETS; i++)
   {
     if ((option_screen_filter == picture_preset[i].filter) && (option_grid == picture_preset[i].grid) &&
-        (option_frame_blend == picture_preset[i].frame_blend) && (option_color_correction == picture_preset[i].color))
+        (option_frame_blend == picture_preset[i].frame_blend) && (option_color_profile == picture_preset[i].color) &&
+        (option_brightness == picture_preset[i].brightness) && (are_levels_normal != 0))
       menu_picture_preset = i;
   }
 
@@ -1203,9 +1217,11 @@ static void picture_preset_changed(void)
   option_screen_filter    = preset->filter;
   option_grid             = preset->grid;
   option_frame_blend      = preset->frame_blend;
-  option_color_correction = preset->color;
+  option_color_profile    = preset->color;
+  reset_color_levels();
+  option_brightness       = preset->brightness;
 
-  rebuild_combined_lut();
+  update_color_table();
   update_picture_menu();
 }
 
@@ -1226,12 +1242,6 @@ static void picture_size_changed(void)
 
 static void picture_zoom_changed(void)
 {
-  // From 50 to 200, going round
-  if (option_screen_mag == 49)
-    option_screen_mag = 200;
-  else if (option_screen_mag < 50)
-    option_screen_mag = 50;
-
   option_aspect_ratio = 0;
   option_screen_scale = SCALED_USER;
   update_picture_menu();
@@ -1239,8 +1249,14 @@ static void picture_zoom_changed(void)
 
 static void picture_colors_changed(void)
 {
-  rebuild_combined_lut();
+  update_color_table();
   update_picture_menu();
+}
+
+static void backlight_changed(void)
+{
+  if (update_backlight() == 0)
+    menu_notice = MSG[MSG_NOTICE_BACKLIGHT];
 }
 
 static void restore_defaults(void)
@@ -1262,21 +1278,17 @@ static void restore_defaults(void)
   option_language            = 1;
   option_aspect_ratio        = 0;
   option_compatibility_mode  = 0;
-  option_color_correction    = COLOR_CORRECTION_OFF;
-  option_brightness          = BRIGHTNESS_DEFAULT;
-  option_contrast            = CONTRAST_DEFAULT;
-  option_saturation          = SATURATION_DEFAULT;
-  option_colortemp           = COLORTEMP_DEFAULT;
   option_frame_blend         = 0;
   option_grid                = GRID_DEFAULT;
-  option_color_r             = COLOR_RGB_DEFAULT;
-  option_color_g             = COLOR_RGB_DEFAULT;
-  option_color_b             = COLOR_RGB_DEFAULT;
   option_button_mapping      = 0;
   option_resume_on_boot      = 0;
   option_auto_save_state     = 0;
 
-  rebuild_combined_lut();
+  set_default_colors();
+  update_color_table();
+
+  option_backlight = BACKLIGHT_SYSTEM;
+  update_backlight();
   update_picture_menu();
 }
 
@@ -1330,9 +1342,10 @@ static void update_folders_menu(void)
 
 static void build_menus(void)
 {
-  static const char *yes_no[2], *on_off[2], *frame_blend[3], *grid[4], *filter[4], *color[5];
+  static const char *yes_no[2], *on_off[2], *frame_blend[3], *grid[4], *filter[4], *color[COLOR_PROFILE_COUNT];
   static const char *size[7], *preset[PICTURE_PRESETS], *frameskip[4], *backup[2], *language[2];
   static const char *button[20];
+  static const char *backlight[BACKLIGHT_MAX + 1] = { NULL, "1", "2", "3", "4", "5", "6", "7", "8", "9", "10" };
   static const char *confirm_button[] = { KEY_CIRCLE, KEY_CROSS };
   static const char *clock_speed[] = { "222 MHz", "266 MHz", "300 MHz", "333 MHz" };
   static const char *image_format[] = { "PNG", "BMP" };
@@ -1355,6 +1368,8 @@ static void build_menus(void)
   SET_NAMES(backup, MSG_BACKUP_EXIT)
   SET_NAMES(language, MSG_LANGUAGE_SPANISH)
   SET_NAMES(button, MSG_BUTTON_UP)
+
+  backlight[0] = MSG[MSG_BACKLIGHT_SYSTEM];
 
   SET_MENU(main,
     ACTION(MSG_MENU_CONTINUE, MSG_HELP_CONTINUE, ACTION_RETURN),
@@ -1381,24 +1396,25 @@ static void build_menus(void)
   SET_MENU(picture,
     CHOICE(MSG_PICTURE_PRESET, MSG_HELP_PRESET, &menu_picture_preset, preset, picture_preset_changed),
     CHOICE(MSG_PICTURE_SIZE, MSG_HELP_SIZE, &menu_picture_size, size, picture_size_changed),
-    NUMBER(MSG_PICTURE_ZOOM, MSG_HELP_ZOOM, &option_screen_mag, 200, picture_zoom_changed),
+    SLIDER(MSG_PICTURE_ZOOM, MSG_HELP_ZOOM, &option_screen_mag, 50, 200, 1, picture_zoom_changed),
     CHOICE(MSG_PICTURE_FILTER, MSG_HELP_FILTER, &option_screen_filter, filter, update_picture_menu),
     CHOICE(MSG_PICTURE_GRID, MSG_HELP_GRID, &option_grid, grid, update_picture_menu),
     CHOICE(MSG_PICTURE_BLEND, MSG_HELP_BLEND, &option_frame_blend, frame_blend, update_picture_menu),
-    CHOICE(MSG_PICTURE_COLOR, MSG_HELP_COLOR, &option_color_correction, color, picture_colors_changed),
-    NUMBER(MSG_PICTURE_BRIGHTNESS, MSG_HELP_BRIGHTNESS, &option_brightness, BRIGHTNESS_MAX, picture_colors_changed),
-    NUMBER(MSG_PICTURE_CONTRAST, MSG_HELP_CONTRAST, &option_contrast, CONTRAST_MAX, picture_colors_changed),
-    NUMBER(MSG_PICTURE_SATURATION, MSG_HELP_SATURATION, &option_saturation, SATURATION_MAX, picture_colors_changed),
-    NUMBER(MSG_PICTURE_TEMPERATURE, MSG_HELP_TEMPERATURE, &option_colortemp, COLORTEMP_MAX, picture_colors_changed),
+    CHOICE(MSG_PICTURE_BACKLIGHT, MSG_HELP_BACKLIGHT, &option_backlight, backlight, backlight_changed),
+    CHOICE(MSG_PICTURE_COLOR, MSG_HELP_COLOR, &option_color_profile, color, picture_colors_changed),
+    SLIDER(MSG_PICTURE_BRIGHTNESS, MSG_HELP_BRIGHTNESS, &option_brightness, COLOR_LEVEL_MIN, COLOR_LEVEL_MAX, COLOR_LEVEL_STEP, picture_colors_changed),
+    SLIDER(MSG_PICTURE_CONTRAST, MSG_HELP_CONTRAST, &option_contrast, COLOR_LEVEL_MIN, COLOR_LEVEL_MAX, COLOR_LEVEL_STEP, picture_colors_changed),
+    SLIDER(MSG_PICTURE_SATURATION, MSG_HELP_SATURATION, &option_saturation, SATURATION_LEVEL_MIN, SATURATION_LEVEL_MAX, SATURATION_LEVEL_STEP, picture_colors_changed),
+    SLIDER(MSG_PICTURE_TEMPERATURE, MSG_HELP_TEMPERATURE, &option_temperature, TEMPERATURE_MIN, TEMPERATURE_MAX, 1, picture_colors_changed),
     SUBMENU(MSG_PICTURE_BALANCE, MSG_HELP_BALANCE, balance_menu))
 
   picture_options[1].new_group = 1;
-  picture_options[6].new_group = 1;
+  picture_options[7].new_group = 1;
 
   SET_MENU(balance,
-    NUMBER(MSG_BALANCE_RED, MSG_HELP_BALANCE, &option_color_r, COLOR_RGB_MAX, picture_colors_changed),
-    NUMBER(MSG_BALANCE_GREEN, MSG_HELP_BALANCE, &option_color_g, COLOR_RGB_MAX, picture_colors_changed),
-    NUMBER(MSG_BALANCE_BLUE, MSG_HELP_BALANCE, &option_color_b, COLOR_RGB_MAX, picture_colors_changed))
+    SLIDER(MSG_BALANCE_RED, MSG_HELP_BALANCE, &option_color_r, COLOR_LEVEL_MIN, COLOR_LEVEL_MAX, COLOR_LEVEL_STEP, picture_colors_changed),
+    SLIDER(MSG_BALANCE_GREEN, MSG_HELP_BALANCE, &option_color_g, COLOR_LEVEL_MIN, COLOR_LEVEL_MAX, COLOR_LEVEL_STEP, picture_colors_changed),
+    SLIDER(MSG_BALANCE_BLUE, MSG_HELP_BALANCE, &option_color_b, COLOR_LEVEL_MIN, COLOR_LEVEL_MAX, COLOR_LEVEL_STEP, picture_colors_changed))
 
   SET_MENU(speed,
     CHOICE(MSG_SPEED_FRAMESKIP, MSG_HELP_FRAMESKIP, &option_frameskip_type, frameskip, NULL),
@@ -1447,7 +1463,7 @@ static void build_menus(void)
 
   for (i = 0; i < 10; i++)
   {
-    const MenuOptionType slot = { state_text[i], MSG_HELP_STATE_SLOT, &menu_state_action, 2, NULL, NULL, NULL, ACTION_STATE_SLOT, 0 };
+    const MenuOptionType slot = { state_text[i], MSG_HELP_STATE_SLOT, &menu_state_action, 0, 2, 1, NULL, NULL, NULL, ACTION_STATE_SLOT, 0 };
 
     states_options[i] = slot;
   }
@@ -1463,7 +1479,7 @@ static void build_menus(void)
 
   for (i = 0; i < 10; i++)
   {
-    const MenuOptionType cheat = { NULL, MSG_HELP_CHEAT, NULL, 2, on_off, NULL, NULL, ACTION_NONE, 0 };
+    const MenuOptionType cheat = { NULL, MSG_HELP_CHEAT, NULL, 0, 2, 1, on_off, NULL, NULL, ACTION_NONE, 0 };
 
     cheats_options[i] = cheat;
   }
@@ -2046,10 +2062,24 @@ static void draw_menu(MenuType *menu, u32 selected, u16 *image, const char *time
 
 static void change_option(MenuOptionType *option, s32 step)
 {
+  s32 position;
+
   if (option->value == NULL)
     return;
 
-  *(option->value) = (*(option->value) + option->num_values + step) % option->num_values;
+  position = ((s32)*(option->value) - option->min) / (s32)option->step;
+  position += step;
+
+  // Long lists stop at the ends. The rest go round.
+  if ((position < 0) || (position >= (s32)option->num_values))
+  {
+    if ((option->value_names == NULL) && (option->num_values > 10))
+      return;
+
+    position = (position + option->num_values) % option->num_values;
+  }
+
+  *(option->value) = option->min + (position * option->step);
 
   if (option->changed != NULL)
     option->changed();
@@ -2234,9 +2264,6 @@ u32 menu(void)
 
   set_sound_volume();
   set_cpu_clock(option_clock_speed);
-
-  // Rebuild combined color+brightness LUT with any new settings
-  rebuild_combined_lut();
 
   sceDisplayWaitVblankStart();
   video_resolution_small();
@@ -2425,7 +2452,8 @@ s32 save_config_file(void)
     file_options[12]  = option_enable_analog;
     file_options[13]  = option_analog_sensitivity;
     file_options[14]  = option_language;
-    file_options[15]  = option_color_correction;
+    // The colors are in another file. Here go the normal values of the old versions.
+    file_options[15]  = 0;
     file_options[16]  = option_overlay_enabled;
     file_options[17]  = option_overlay_selected;
     file_options[18]  = option_overlay_offset_x;
@@ -2435,16 +2463,16 @@ s32 save_config_file(void)
     file_options[22]  = option_button_mapping;
     file_options[23]  = option_resume_on_boot;
     file_options[24]  = option_auto_save_state;
-    file_options[25]  = option_brightness;
-    file_options[26]  = option_contrast;
-    file_options[27]  = option_saturation;
-    file_options[28]  = option_colortemp;
+    file_options[25]  = 4;
+    file_options[26]  = 4;
+    file_options[27]  = 8;
+    file_options[28]  = 8;
     file_options[29]  = (option_frame_blend == 2) ? FRAME_BLEND_CONFIG_AUTO :
                         (option_frame_blend == 1) ? FRAME_BLEND_CONFIG_ON : 0; // was sharpness
     file_options[30]  = option_grid;
-    file_options[31]  = option_color_r;
-    file_options[32]  = option_color_g;
-    file_options[33]  = option_color_b;
+    file_options[31]  = 4;
+    file_options[32]  = 4;
+    file_options[33]  = 4;
 
     for (i = 0; i < 16; i++)
     {
@@ -2454,7 +2482,7 @@ s32 save_config_file(void)
     FILE_WRITE_ARRAY(config_file, file_options);
     FILE_CLOSE(config_file);
 
-    ret_value = 0;
+    ret_value = save_picture_config_file();
   }
 
   scePowerUnlock(0);
@@ -2533,6 +2561,75 @@ s32 load_game_config_file(void)
   return -1;
 }
 
+/*-----------------------------------------------------------------------------
+  Colors and light of the screen
+
+  They have their own file, because the versions before v1.1-b19 only accept the size
+  of theirs. In them red and blue were swapped and the colors were not used until the
+  menu was opened, so what they saved is not worth converting.
+-----------------------------------------------------------------------------*/
+
+#define PICTURE_CONFIG_FILENAME "picture.cfg"
+#define PICTURE_CONFIG_ID       0x31434754  // TGC1
+#define PICTURE_CONFIG_NUM      16
+
+static s32 save_picture_config_file(void)
+{
+  u32 options[PICTURE_CONFIG_NUM] =
+  {
+    PICTURE_CONFIG_ID, option_color_profile, option_brightness, option_contrast, option_saturation,
+    (u32)option_temperature, option_color_r, option_color_g, option_color_b, option_backlight
+  };
+  char path[MAX_PATH];
+  SceUID file;
+
+  sprintf(path, "%s%s", main_path, PICTURE_CONFIG_FILENAME);
+  FILE_OPEN(file, path, WRITE);
+
+  if (!FILE_CHECK_VALID(file))
+    return -1;
+
+  FILE_WRITE(file, options, sizeof(options));
+  FILE_CLOSE(file);
+
+  return 0;
+}
+
+void load_picture_config_file(void)
+{
+  u32 options[PICTURE_CONFIG_NUM];
+  char path[MAX_PATH];
+  SceUID file;
+
+  set_default_colors();
+  sprintf(path, "%s%s", main_path, PICTURE_CONFIG_FILENAME);
+  FILE_OPEN(file, path, READ);
+
+  if (FILE_CHECK_VALID(file))
+  {
+    memset(options, 0, sizeof(options));
+    FILE_READ(file, options, sizeof(options));
+    FILE_CLOSE(file);
+
+    if (options[0] == PICTURE_CONFIG_ID)
+    {
+      option_color_profile = options[1];
+      option_brightness    = options[2];
+      option_contrast      = options[3];
+      option_saturation    = options[4];
+      option_temperature   = (s32)options[5];
+      option_color_r       = options[6];
+      option_color_g       = options[7];
+      option_color_b       = options[8];
+      option_backlight     = (options[9] <= BACKLIGHT_MAX) ? options[9] : BACKLIGHT_SYSTEM;
+    }
+  }
+
+  check_color_options();
+  update_color_table();
+}
+
+
 s32 load_config_file(void)
 {
   SceUID config_file;
@@ -2570,7 +2667,6 @@ s32 load_config_file(void)
       option_enable_analog  = file_options[12] % 2;
       option_analog_sensitivity = file_options[13] % 10;
       option_language = file_options[14] % 2;  // 0 = Spanish (it was Japanese), 1 = English
-      option_color_correction = file_options[15] % COLOR_CORRECTION_COUNT;
       option_overlay_enabled = file_options[16] % 2;  // 0 = Off, 1 = On
       option_overlay_selected = file_options[17] % 10;  // 0-9 overlay selection
       option_overlay_offset_x = file_options[18] % 241;  // 0-240 X offset
@@ -2580,17 +2676,10 @@ s32 load_config_file(void)
       option_button_mapping = file_options[22] % 2;  // 0 = X/O, 1 = O/X
       option_resume_on_boot = file_options[23] % 2;  // 0 = Off, 1 = On
       option_auto_save_state = file_options[24] % 2; // 0 = Off, 1 = On
-      option_brightness = file_options[25] % (BRIGHTNESS_MAX + 1);
-      option_contrast   = file_options[26] % (CONTRAST_MAX   + 1);
-      option_saturation = file_options[27] % (SATURATION_MAX + 1);
-      option_colortemp  = file_options[28] % (COLORTEMP_MAX  + 1);
       // Slot 29 held the sharpness in old versions, so only accept our own value
       option_frame_blend = (file_options[29] == FRAME_BLEND_CONFIG_AUTO) ? 2 :
                            (file_options[29] == FRAME_BLEND_CONFIG_ON);
       option_grid       = file_options[30] % (GRID_MAX       + 1);
-      option_color_r    = file_options[31] % (COLOR_RGB_MAX  + 1);
-      option_color_g    = file_options[32] % (COLOR_RGB_MAX  + 1);
-      option_color_b    = file_options[33] % (COLOR_RGB_MAX  + 1);
 
       // Update memory timing when loading config
       set_compatibility_mode(option_compatibility_mode);
@@ -2624,18 +2713,11 @@ s32 load_config_file(void)
   option_enable_analog = 0;
   option_analog_sensitivity = 4;
   option_language = 1;  // Default to English
-  option_color_correction = COLOR_CORRECTION_OFF;  // Default to Off
-  option_brightness = BRIGHTNESS_DEFAULT;
-  option_contrast   = CONTRAST_DEFAULT;
-  option_saturation = SATURATION_DEFAULT;
-  option_colortemp  = COLORTEMP_DEFAULT;
   option_grid       = GRID_DEFAULT;
   option_frame_blend = 0;
   option_button_mapping = 0;  // Default to X/O mapping
   option_resume_on_boot = 0;  // Default to Off
   option_auto_save_state = 0; // Default to Off
-
-  rebuild_combined_lut();
 
   return -1;
 }

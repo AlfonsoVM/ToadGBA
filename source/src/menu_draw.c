@@ -45,8 +45,27 @@ static void cut_text(char *dest, u32 dest_size, const char *text, u32 width)
   strcpy(dest + length, "..");
 }
 
+// The end of a path is the interesting part, so what does not fit goes from the start
+
+static void cut_path(char *dest, u32 dest_size, const char *path, u32 width)
+{
+  if (print_width(path) <= width)
+  {
+    snprintf(dest, dest_size, "%s", path);
+    return;
+  }
+
+  while ((*path != 0) && ((print_width(path) + 4) > width))
+    path += print_char_bytes(path);
+
+  snprintf(dest, dest_size, "/ ..%s", path);
+}
+
 void draw_menu_frame(const char *path, const char *time, const char *battery, u16 battery_color)
 {
+  const u16 time_x = PSP_SCREEN_WIDTH - (FONTWIDTH * 15) - (print_width(time) * FONTWIDTH) - 6;
+  char text[120];
+
   clear_screen(COLOR15_TO_32(COLOR_BG));
 
   draw_box_fill(0, 0, PSP_SCREEN_WIDTH - 1, 19, COLOR_BAR);
@@ -54,8 +73,9 @@ void draw_menu_frame(const char *path, const char *time, const char *battery, u1
   draw_box_fill(0, 254, PSP_SCREEN_WIDTH - 1, PSP_SCREEN_HEIGHT - 1, COLOR_BAR);
 
   print_string("ToadGBA", 10, 4, COLOR_TITLE, BG_NO_FILL);
-  print_string(path, 58, 4, COLOR_DIM_TEXT, BG_NO_FILL);
-  print_string(time, PSP_SCREEN_WIDTH - (FONTWIDTH * 15) - (print_width(time) * FONTWIDTH) - 6, 4, COLOR_TEXT, BG_NO_FILL);
+  cut_path(text, sizeof(text), path, ((time_x - 58) / FONTWIDTH) - 1);
+  print_string(text, 58, 4, COLOR_DIM_TEXT, BG_NO_FILL);
+  print_string(time, time_x, 4, COLOR_TEXT, BG_NO_FILL);
   print_string(battery, PSP_SCREEN_WIDTH - (FONTWIDTH * 15), 4, battery_color, BG_NO_FILL);
   print_string(TOADGBA_VERSION, PSP_SCREEN_WIDTH - 10 - ((sizeof(TOADGBA_VERSION) - 1) * FONTWIDTH), 257, COLOR_DIM_TEXT, BG_NO_FILL);
 }
