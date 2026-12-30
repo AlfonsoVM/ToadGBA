@@ -28,6 +28,8 @@
 #define SCALED_X15_SW 2
 #define SCALED_USER   3
 
+#define SCREEN_MAG_FULL 170 // the whole height of the PSP screen
+
 // video filter type
 #define FILTER_NEAREST        0
 #define FILTER_BILINEAR       1

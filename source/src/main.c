@@ -34,14 +34,14 @@ PSP_MAIN_THREAD_PARAMS(PRIORITY, STACK_SIZE_KB, ATTRIBUTE);
 PSP_HEAP_SIZE_KB(-800);
 
 
-u32 option_screen_scale = SCALED_X15_GU;
-u32 option_screen_mag = 170;
+u32 option_screen_scale = SCALED_USER;
+u32 option_screen_mag = SCREEN_MAG_FULL;
 u32 option_screen_filter = FILTER_SHARP_BILINEAR;
 u32 option_sound_volume = 10;
 u32 option_stack_optimize = 1;
 u32 option_compatibility_mode = 0;
 u32 option_boot_mode = 0;
-u32 option_update_backup = 0;
+u32 option_update_backup = 1;
 u32 option_screen_capture_format = 0;
 u32 option_enable_analog = 0;
 u32 option_analog_sensitivity = 4;
@@ -68,7 +68,7 @@ u32 sleep_flag = 0;
 u32 synchronize_flag = 1;
 u32 psp_fps_debug = 0;
 u32 option_grid       = GRID_DEFAULT;
-u32 option_frame_blend = 0;  // 0 = off, 1 = on, 2 = auto (only if the game flickers)
+u32 option_frame_blend = 2;  // 0 = off, 1 = on, 2 = auto (only if the game flickers)
 
 // Number of the GBA frame that is being emulated, drawn or not
 u32 emulated_frame = 0;

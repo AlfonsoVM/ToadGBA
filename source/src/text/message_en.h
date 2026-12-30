@@ -43,7 +43,7 @@
     [MSG_HELP_QUIT] = "Save the options and go back to the\nPSP menu.",
     [MSG_PICTURE_PRESET] = "Preset : %s",
     [MSG_PICTURE_SIZE] = "Size : %s",
-    [MSG_PICTURE_ZOOM] = "Custom size : %d%%",
+    [MSG_PICTURE_ZOOM] = "Adjust the size : %d%%",
     [MSG_PICTURE_FILTER] = "Filter : %s",
     [MSG_PICTURE_GRID] = "Grid : %s",
     [MSG_PICTURE_BLEND] = "Frame blending : %s",
@@ -60,21 +60,38 @@
     [MSG_HELP_PRESET] = 
       "Filter, grid, blending and color at\n"
       "once. You can change them later.",
-    [MSG_HELP_SIZE] = "How much of the PSP screen the game\nuses.",
-    [MSG_HELP_ZOOM] = "170% uses the whole height, with the\nshape of the GBA.",
+    [MSG_HELP_SIZE] =
+      "Recommended. As big as possible with\n"
+      "the shape of the GBA: nothing is\n"
+      "stretched or cut.",
+    [MSG_HELP_SIZE_150] = "A bit smaller, with black around it.\nThe shape of the GBA.",
+    [MSG_HELP_SIZE_ORIGINAL] = "Each pixel of the GBA is one of the\nPSP. Small and exact.",
+    [MSG_HELP_SIZE_STRETCH] = "The whole screen, without black at the\nsides. All looks a bit wider.",
+    [MSG_HELP_SIZE_4_3] = "Like an old TV. All looks a bit\nnarrower.",
+    [MSG_HELP_SIZE_FILL] = "The whole screen without stretching,\nbut the top and the bottom are lost.",
+    [MSG_HELP_SIZE_CUSTOM] = "The size of the next option.",
+    [MSG_HELP_ZOOM] = "To choose any size. 170% is the one of\nFull. From there on it is cut.",
     [MSG_HELP_FILTER] = "How the pixels are enlarged. Sharp\nBilinear is clear and even.",
     [MSG_HELP_GRID] = 
       "Dark lines between the pixels, like\n"
       "the screen of a GBA. Needs a size of\n"
       "150% or more.",
-    [MSG_HELP_BLEND] = 
-      "Mixes two images, like the slow screen\n"
-      "of the GBA. Auto does it only if the\n"
-      "game flickers.",
+    [MSG_HELP_BLEND] =
+      "The sharpest when things move. Shadows\n"
+      "or lights that should be see-through\n"
+      "can flicker in some games.",
+    [MSG_HELP_BLEND_ON] =
+      "Always joins each image with the last\n"
+      "one, as the GBA did. No flicker, but\n"
+      "what moves leaves a trail.",
+    [MSG_HELP_BLEND_AUTO] =
+      "Recommended. Some games flicker to\n"
+      "make see-through things. This removes\n"
+      "it only there; the rest stays sharp.",
     [MSG_HELP_BACKLIGHT] = 
-      "Light of the PSP while ToadGBA is open.\n"
+      "Light of the PSP while ToadGBA is on.\n"
       "If you press the light button of the\n"
-      "console, the button is in charge again.",
+      "console, it goes back to that button.",
     [MSG_HELP_COLOR] = 
       "Colors like the ones of each screen.\n"
       "Off has the colors of the game.",
@@ -98,13 +115,13 @@
     [MSG_PRESET_SP] = "GBA SP",
     [MSG_PRESET_MICRO] = "GB Micro",
     [MSG_PRESET_FASTEST] = "Fastest",
+    [MSG_SIZE_FULL] = "Full",
+    [MSG_SIZE_150] = "Medium",
     [MSG_SIZE_100] = "Original",
-    [MSG_SIZE_150] = "150%",
-    [MSG_SIZE_150_SOFTWARE] = "150% software",
-    [MSG_SIZE_CUSTOM] = "Custom",
-    [MSG_SIZE_4_3] = "4:3",
     [MSG_SIZE_STRETCH] = "Stretched",
+    [MSG_SIZE_4_3] = "4:3",
     [MSG_SIZE_FILL] = "Fill, cut",
+    [MSG_SIZE_CUSTOM] = "Custom",
     [MSG_FILTER_OFF] = "Off",
     [MSG_FILTER_BILINEAR] = "Bilinear",
     [MSG_FILTER_SHARP] = "Sharp Bilinear",
@@ -132,7 +149,10 @@
       "speed. Smart and Auto skip only if it\n"
       "is needed.",
     [MSG_HELP_FRAMESKIP_VALUE] = "Images in a row that can be skipped.",
-    [MSG_HELP_CLOCK] = "333 MHz is the fastest. Auto lowers it when\nthe game does not need it, to save battery.",
+    [MSG_HELP_CLOCK] = 
+      "333 MHz is the fastest. Auto lowers it\n"
+      "when the game does not need it, to\n"
+      "save battery.",
     [MSG_HELP_FPS] = "Images per second, over the game.",
     [MSG_HELP_COMPATIBILITY] = 
       "For a game that fails. It is slower,\n"

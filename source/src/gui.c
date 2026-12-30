@@ -1337,9 +1337,34 @@ static char filename_buffer[MAX_PATH];
 
 /*----- Picture options -----*/
 
-// Sizes 0 to 3 are the values of option_screen_scale. The others are aspect ratios.
-#define PICTURE_SIZE_CUSTOM SCALED_USER
-#define PICTURE_SIZE_ASPECT 7
+// From the one that most people want to the one that needs another option
+
+typedef enum
+{
+  PICTURE_SIZE_FULL,
+  PICTURE_SIZE_150,
+  PICTURE_SIZE_ORIGINAL,
+  PICTURE_SIZE_STRETCH,
+  PICTURE_SIZE_4_3,
+  PICTURE_SIZE_FILL,
+  PICTURE_SIZE_CUSTOM,
+  PICTURE_SIZES
+} PICTURE_SIZE;
+
+static const struct
+{
+  u8 scale;
+  u8 aspect_ratio;
+} picture_size[PICTURE_SIZES] =
+{
+  { SCALED_USER,   0 },
+  { SCALED_X15_GU, 0 },
+  { SCALED_NONE,   0 },
+  { SCALED_NONE,   2 },
+  { SCALED_NONE,   3 },
+  { SCALED_NONE,   1 },
+  { SCALED_USER,   0 }
+};
 
 // A preset also puts the levels of the colors in their place, except brightness
 typedef struct
@@ -1372,7 +1397,15 @@ static void update_picture_menu(void)
    (option_color_b == COLOR_LEVEL_DEFAULT);
   u32 i;
 
-  menu_picture_size = (option_aspect_ratio != 0) ? (PICTURE_SIZE_ASPECT - option_aspect_ratio) : option_screen_scale;
+  if (option_aspect_ratio != 0)
+    menu_picture_size = (option_aspect_ratio == 1) ? PICTURE_SIZE_FILL : ((option_aspect_ratio == 2) ? PICTURE_SIZE_STRETCH : PICTURE_SIZE_4_3);
+  else if (option_screen_scale == SCALED_NONE)
+    menu_picture_size = PICTURE_SIZE_ORIGINAL;
+  else if (option_screen_scale != SCALED_USER)
+    menu_picture_size = PICTURE_SIZE_150;
+  else if ((option_screen_mag != SCREEN_MAG_FULL) || (menu_picture_size != PICTURE_SIZE_CUSTOM))
+    menu_picture_size = (option_screen_mag == SCREEN_MAG_FULL) ? PICTURE_SIZE_FULL : PICTURE_SIZE_CUSTOM;
+
   menu_picture_preset = 0;
 
   for (i = 1; i < PICTURE_PRESETS; i++)
@@ -1406,15 +1439,13 @@ static void picture_preset_changed(void)
 
 static void picture_size_changed(void)
 {
-  if (menu_picture_size <= PICTURE_SIZE_CUSTOM)
-  {
-    option_aspect_ratio = 0;
-    option_screen_scale = menu_picture_size;
-  }
-  else
-  {
-    option_aspect_ratio = PICTURE_SIZE_ASPECT - menu_picture_size;
-  }
+  option_aspect_ratio = picture_size[menu_picture_size].aspect_ratio;
+
+  if (option_aspect_ratio == 0)
+    option_screen_scale = picture_size[menu_picture_size].scale;
+
+  if (menu_picture_size == PICTURE_SIZE_FULL)
+    option_screen_mag = SCREEN_MAG_FULL;
 
   update_picture_menu();
 }
@@ -1423,6 +1454,7 @@ static void picture_zoom_changed(void)
 {
   option_aspect_ratio = 0;
   option_screen_scale = SCALED_USER;
+  menu_picture_size = PICTURE_SIZE_CUSTOM;
   update_picture_menu();
 }
 
@@ -1440,11 +1472,12 @@ static void backlight_changed(void)
 
 static void restore_defaults(void)
 {
-  option_screen_scale        = SCALED_X15_GU;
-  option_screen_mag          = 170;
+  menu_picture_size          = PICTURE_SIZE_FULL;
+  option_screen_scale        = SCALED_USER;
+  option_screen_mag          = SCREEN_MAG_FULL;
   option_screen_filter       = FILTER_SHARP_BILINEAR;
   psp_fps_debug              = 0;
-  option_frameskip_type      = FRAMESKIP_AUTO;
+  option_frameskip_type      = FRAMESKIP_SMART;
   option_frameskip_value     = 3;
   option_clock_speed         = PSP_CLOCK_333;
   option_sound_volume        = 10;
@@ -1457,7 +1490,7 @@ static void restore_defaults(void)
   option_language            = 1;
   option_aspect_ratio        = 0;
   option_compatibility_mode  = 0;
-  option_frame_blend         = 0;
+  option_frame_blend         = 2;
   option_grid                = GRID_DEFAULT;
   option_button_mapping      = 0;
   option_resume_on_boot      = 0;
@@ -1522,7 +1555,7 @@ static void update_folders_menu(void)
 static void build_menus(void)
 {
   static const char *yes_no[2], *on_off[2], *frame_blend[3], *grid[4], *filter[4], *color[COLOR_PROFILE_COUNT];
-  static const char *size[7], *preset[PICTURE_PRESETS], *frameskip[4], *backup[2], *language[2];
+  static const char *size[PICTURE_SIZES], *preset[PICTURE_PRESETS], *frameskip[4], *backup[2], *language[2];
   static const char *button[20];
   static const char *backlight[BACKLIGHT_MAX + 1] = { NULL, "1", "2", "3", "4", "5", "6", "7", "8", "9", "10" };
   static const char *confirm_button[] = { KEY_CIRCLE, KEY_CROSS };
@@ -1541,7 +1574,7 @@ static void build_menus(void)
   SET_NAMES(grid, MSG_GRID_OFF)
   SET_NAMES(filter, MSG_FILTER_OFF)
   SET_NAMES(color, MSG_COLOR_OFF)
-  SET_NAMES(size, MSG_SIZE_100)
+  SET_NAMES(size, MSG_SIZE_FULL)
   SET_NAMES(preset, MSG_PRESET_CUSTOM)
   SET_NAMES(frameskip, MSG_FRAMESKIP_AUTO)
   SET_NAMES(backup, MSG_BACKUP_EXIT)
@@ -2134,6 +2167,16 @@ static void draw_menu_path(char *path, u32 size)
     length += snprintf(path + length, size - length, " / %s", menu_level[i].menu->options[menu_level[i].option].text);
 }
 
+// The options that are harder to understand explain the value that they have
+
+static const char *get_option_help(const MenuOptionType *option)
+{
+  if ((option->help == MSG_HELP_SIZE) || (option->help == MSG_HELP_BLEND))
+    return MSG[option->help + *(option->value)];
+
+  return MSG[option->help];
+}
+
 static void draw_menu(MenuType *menu, u32 selected, u16 *image, const char *time_str, const char *batt_str, u16 color_batt)
 {
   MenuOptionType *option = menu->options;
@@ -2226,7 +2269,7 @@ static void draw_menu(MenuType *menu, u32 selected, u16 *image, const char *time
   }
   else
   {
-    draw_menu_info(title, (menu_notice != NULL) ? "" : MSG[option->help]);
+    draw_menu_info(title, (menu_notice != NULL) ? "" : get_option_help(option));
   }
 
   if (option->value != NULL)
@@ -2904,8 +2947,8 @@ s32 load_config_file(void)
     return 0;
   }
 
-  option_screen_scale = SCALED_X15_GU;
-  option_screen_mag = 170;
+  option_screen_scale = SCALED_USER;
+  option_screen_mag = SCREEN_MAG_FULL;
   option_screen_filter = FILTER_SHARP_BILINEAR;
   psp_fps_debug = 0;
   option_sound_volume = 10;
@@ -2917,7 +2960,7 @@ s32 load_config_file(void)
   option_analog_sensitivity = 4;
   option_language = 1;  // Default to English
   option_grid       = GRID_DEFAULT;
-  option_frame_blend = 0;
+  option_frame_blend = 2;
   option_button_mapping = 0;  // Default to X/O mapping
   option_resume_on_boot = 0;  // Default to Off
   option_auto_save_state = 0; // Default to Off
