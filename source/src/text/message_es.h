@@ -86,17 +86,15 @@
       "en la pantalla de una GBA. Necesita\n"
       "150% o más.",
     [MSG_HELP_BLEND] =
-      "Lo más nítido al moverse. Las sombras\n"
-      "o luces que deberían ser transparentes\n"
-      "pueden parpadear en algunos juegos.",
+      "Imita el retardo de la pantalla de la\n"
+      "GBA. Ayuda con las transparencias.",
     [MSG_HELP_BLEND_ON] =
-      "Junta siempre cada imagen con la\n"
-      "anterior, como la GBA. Sin parpadeos,\n"
-      "pero lo que se mueve deja estela.",
+      "Imita el retardo de la pantalla de la\n"
+      "GBA. Ayuda con las transparencias.",
     [MSG_HELP_BLEND_AUTO] =
-      "Recomendado. Algunos juegos parpadean\n"
-      "para simular transparencias. Lo quita\n"
-      "solo ahí; el resto sigue nítido.",
+      "Imita el retardo de la pantalla de la\n"
+      "GBA. Ayuda con las transparencias.\n"
+      "Solo se activa si hace falta.",
     [MSG_HELP_BACKLIGHT] = 
       "Luz de la PSP con ToadGBA abierto. Si\n"
       "pulsas el botón de la luz de la\n"

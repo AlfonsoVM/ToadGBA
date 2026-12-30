@@ -86,17 +86,15 @@
       "the screen of a GBA. Needs a size of\n"
       "150% or more.",
     [MSG_HELP_BLEND] =
-      "The sharpest when things move. Shadows\n"
-      "or lights that should be see-through\n"
-      "can flicker in some games.",
+      "Copies the slow screen of the GBA. It\n"
+      "helps with see-through effects.",
     [MSG_HELP_BLEND_ON] =
-      "Always joins each image with the last\n"
-      "one, as the GBA did. No flicker, but\n"
-      "what moves leaves a trail.",
+      "Copies the slow screen of the GBA. It\n"
+      "helps with see-through effects.",
     [MSG_HELP_BLEND_AUTO] =
-      "Recommended. Some games flicker to\n"
-      "make see-through things. This removes\n"
-      "it only there; the rest stays sharp.",
+      "Copies the slow screen of the GBA. It\n"
+      "helps with see-through effects. It\n"
+      "turns on only when it is needed.",
     [MSG_HELP_BACKLIGHT] = 
       "Light of the PSP while ToadGBA is on.\n"
       "If you press the light button of the\n"
