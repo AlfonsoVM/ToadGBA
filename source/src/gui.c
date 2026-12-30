@@ -1070,6 +1070,7 @@ typedef struct
   s32 min;
   u32 num_values;
   u32 step;
+  u32 is_centered;            // show the steps from the middle: -20 to +20, 0 is normal
   const char **value_names;   // NULL if the value is a number
   void (*changed)(void);
   MenuType *sub_menu;
@@ -1084,15 +1085,17 @@ struct _MenuType
 };
 
 #define CHOICE(text, help, value, names, changed)                             \
-  { MSG[text], help, value, 0, sizeof(names) / sizeof(names[0]), 1, names, changed, NULL, ACTION_NONE, 0 }
+  { MSG[text], help, value, 0, sizeof(names) / sizeof(names[0]), 1, 0, names, changed, NULL, ACTION_NONE, 0 }
 #define NUMBER(text, help, value, max, changed)                               \
-  { MSG[text], help, value, 0, (max) + 1, 1, NULL, changed, NULL, ACTION_NONE, 0 }
+  { MSG[text], help, value, 0, (max) + 1, 1, 0, NULL, changed, NULL, ACTION_NONE, 0 }
 #define SLIDER(text, help, value, min, max, step, changed)                    \
-  { MSG[text], help, (u32 *)value, min, (((max) - (min)) / (step)) + 1, step, NULL, changed, NULL, ACTION_NONE, 0 }
+  { MSG[text], help, (u32 *)value, min, (((max) - (min)) / (step)) + 1, step, 0, NULL, changed, NULL, ACTION_NONE, 0 }
+#define LEVEL(text, help, value, min, max, step, changed)                    \
+  { MSG[text], help, (u32 *)value, min, (((max) - (min)) / (step)) + 1, step, 1, NULL, changed, NULL, ACTION_NONE, 0 }
 #define SUBMENU(text, help, menu)                                             \
-  { MSG[text], help, NULL, 0, 0, 1, NULL, NULL, &menu, ACTION_NONE, 0 }
+  { MSG[text], help, NULL, 0, 0, 1, 0, NULL, NULL, &menu, ACTION_NONE, 0 }
 #define ACTION(text, help, action)                                            \
-  { MSG[text], help, NULL, 0, 0, 1, NULL, NULL, NULL, action, 0 }
+  { MSG[text], help, NULL, 0, 0, 1, 0, NULL, NULL, NULL, action, 0 }
 
 #define MENU_OPTIONS_MAX 16
 #define MENU_LEVELS_MAX  8
@@ -1402,19 +1405,19 @@ static void build_menus(void)
     CHOICE(MSG_PICTURE_BLEND, MSG_HELP_BLEND, &option_frame_blend, frame_blend, update_picture_menu),
     CHOICE(MSG_PICTURE_BACKLIGHT, MSG_HELP_BACKLIGHT, &option_backlight, backlight, backlight_changed),
     CHOICE(MSG_PICTURE_COLOR, MSG_HELP_COLOR, &option_color_profile, color, picture_colors_changed),
-    SLIDER(MSG_PICTURE_BRIGHTNESS, MSG_HELP_BRIGHTNESS, &option_brightness, COLOR_LEVEL_MIN, COLOR_LEVEL_MAX, COLOR_LEVEL_STEP, picture_colors_changed),
-    SLIDER(MSG_PICTURE_CONTRAST, MSG_HELP_CONTRAST, &option_contrast, COLOR_LEVEL_MIN, COLOR_LEVEL_MAX, COLOR_LEVEL_STEP, picture_colors_changed),
-    SLIDER(MSG_PICTURE_SATURATION, MSG_HELP_SATURATION, &option_saturation, SATURATION_LEVEL_MIN, SATURATION_LEVEL_MAX, SATURATION_LEVEL_STEP, picture_colors_changed),
-    SLIDER(MSG_PICTURE_TEMPERATURE, MSG_HELP_TEMPERATURE, &option_temperature, TEMPERATURE_MIN, TEMPERATURE_MAX, 1, picture_colors_changed),
+    LEVEL(MSG_PICTURE_BRIGHTNESS, MSG_HELP_BRIGHTNESS, &option_brightness, COLOR_LEVEL_MIN, COLOR_LEVEL_MAX, COLOR_LEVEL_STEP, picture_colors_changed),
+    LEVEL(MSG_PICTURE_CONTRAST, MSG_HELP_CONTRAST, &option_contrast, COLOR_LEVEL_MIN, COLOR_LEVEL_MAX, COLOR_LEVEL_STEP, picture_colors_changed),
+    LEVEL(MSG_PICTURE_SATURATION, MSG_HELP_SATURATION, &option_saturation, SATURATION_LEVEL_MIN, SATURATION_LEVEL_MAX, SATURATION_LEVEL_STEP, picture_colors_changed),
+    LEVEL(MSG_PICTURE_TEMPERATURE, MSG_HELP_TEMPERATURE, &option_temperature, TEMPERATURE_MIN, TEMPERATURE_MAX, 1, picture_colors_changed),
     SUBMENU(MSG_PICTURE_BALANCE, MSG_HELP_BALANCE, balance_menu))
 
   picture_options[1].new_group = 1;
   picture_options[7].new_group = 1;
 
   SET_MENU(balance,
-    SLIDER(MSG_BALANCE_RED, MSG_HELP_BALANCE, &option_color_r, COLOR_LEVEL_MIN, COLOR_LEVEL_MAX, COLOR_LEVEL_STEP, picture_colors_changed),
-    SLIDER(MSG_BALANCE_GREEN, MSG_HELP_BALANCE, &option_color_g, COLOR_LEVEL_MIN, COLOR_LEVEL_MAX, COLOR_LEVEL_STEP, picture_colors_changed),
-    SLIDER(MSG_BALANCE_BLUE, MSG_HELP_BALANCE, &option_color_b, COLOR_LEVEL_MIN, COLOR_LEVEL_MAX, COLOR_LEVEL_STEP, picture_colors_changed))
+    LEVEL(MSG_BALANCE_RED, MSG_HELP_BALANCE, &option_color_r, COLOR_LEVEL_MIN, COLOR_LEVEL_MAX, COLOR_LEVEL_STEP, picture_colors_changed),
+    LEVEL(MSG_BALANCE_GREEN, MSG_HELP_BALANCE, &option_color_g, COLOR_LEVEL_MIN, COLOR_LEVEL_MAX, COLOR_LEVEL_STEP, picture_colors_changed),
+    LEVEL(MSG_BALANCE_BLUE, MSG_HELP_BALANCE, &option_color_b, COLOR_LEVEL_MIN, COLOR_LEVEL_MAX, COLOR_LEVEL_STEP, picture_colors_changed))
 
   SET_MENU(speed,
     CHOICE(MSG_SPEED_FRAMESKIP, MSG_HELP_FRAMESKIP, &option_frameskip_type, frameskip, NULL),
@@ -1463,7 +1466,7 @@ static void build_menus(void)
 
   for (i = 0; i < 10; i++)
   {
-    const MenuOptionType slot = { state_text[i], MSG_HELP_STATE_SLOT, &menu_state_action, 0, 2, 1, NULL, NULL, NULL, ACTION_STATE_SLOT, 0 };
+    const MenuOptionType slot = { state_text[i], MSG_HELP_STATE_SLOT, &menu_state_action, 0, 2, 1, 0, NULL, NULL, NULL, ACTION_STATE_SLOT, 0 };
 
     states_options[i] = slot;
   }
@@ -1479,7 +1482,7 @@ static void build_menus(void)
 
   for (i = 0; i < 10; i++)
   {
-    const MenuOptionType cheat = { NULL, MSG_HELP_CHEAT, NULL, 0, 2, 1, on_off, NULL, NULL, ACTION_NONE, 0 };
+    const MenuOptionType cheat = { NULL, MSG_HELP_CHEAT, NULL, 0, 2, 1, 0, on_off, NULL, NULL, ACTION_NONE, 0 };
 
     cheats_options[i] = cheat;
   }
@@ -1963,6 +1966,7 @@ static void draw_menu(MenuType *menu, u32 selected, u16 *image, const char *time
   for (i = 0; i < menu->num_options; i++, option++)
   {
     char slot_text[24];
+    char level_text[12];
     const char *label = text;
     char *value;
 
@@ -1979,6 +1983,13 @@ static void draw_menu(MenuType *menu, u32 selected, u16 *image, const char *time
     {
       if ((option->value != NULL) && (option->value_names != NULL))
         snprintf(text, sizeof(text), option->text, option->value_names[*(option->value)]);
+      else if (option->is_centered != 0)
+      {
+        const s32 level = (((s32)*(option->value) - option->min) / (s32)option->step) - (s32)(option->num_values / 2);
+
+        snprintf(level_text, sizeof(level_text), (level != 0) ? "%+d" : "%d", (int)level);
+        snprintf(text, sizeof(text), option->text, level_text);
+      }
       else if ((option->value != NULL) && (menu != &states_menu))
         snprintf(text, sizeof(text), option->text, *(option->value));
 

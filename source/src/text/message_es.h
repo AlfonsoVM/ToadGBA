@@ -47,14 +47,14 @@
     [MSG_PICTURE_BLEND] = "Mezclar imágenes : %s",
     [MSG_PICTURE_BACKLIGHT] = "Luz de la pantalla : %s",
     [MSG_PICTURE_COLOR] = "Perfil de color : %s",
-    [MSG_PICTURE_BRIGHTNESS] = "Brillo : %d%%",
-    [MSG_PICTURE_CONTRAST] = "Contraste : %d%%",
-    [MSG_PICTURE_SATURATION] = "Saturación : %d%%",
-    [MSG_PICTURE_TEMPERATURE] = "Temperatura : %+d",
+    [MSG_PICTURE_BRIGHTNESS] = "Brillo : %s",
+    [MSG_PICTURE_CONTRAST] = "Contraste : %s",
+    [MSG_PICTURE_SATURATION] = "Saturación : %s",
+    [MSG_PICTURE_TEMPERATURE] = "Temperatura : %s",
     [MSG_PICTURE_BALANCE] = "Rojo, verde y azul",
-    [MSG_BALANCE_RED] = "Rojo : %d%%",
-    [MSG_BALANCE_GREEN] = "Verde : %d%%",
-    [MSG_BALANCE_BLUE] = "Azul : %d%%",
+    [MSG_BALANCE_RED] = "Rojo : %s",
+    [MSG_BALANCE_GREEN] = "Verde : %s",
+    [MSG_BALANCE_BLUE] = "Azul : %s",
     [MSG_HELP_PRESET] = 
       "Filtro, rejilla, mezcla y color de una\n"
       "vez. Luego los puedes cambiar.",
@@ -76,14 +76,19 @@
       "Colores como los de cada pantalla.\n"
       "No deja los del juego.",
     [MSG_HELP_BRIGHTNESS] = 
-      "Más o menos detalle en lo oscuro. El\n"
-      "blanco y el negro no cambian.",
-    [MSG_HELP_CONTRAST] = "Diferencia entre claro y oscuro.",
-    [MSG_HELP_SATURATION] = "0% es blanco y negro.",
+      "0 es lo normal. Más o menos detalle en\n"
+      "lo oscuro.",
+    [MSG_HELP_CONTRAST] = 
+      "0 es lo normal. Diferencia entre claro\n"
+      "y oscuro.",
+    [MSG_HELP_SATURATION] = 
+      "0 es lo normal, -20 es blanco y negro.",
     [MSG_HELP_TEMPERATURE] = 
-      "Por debajo de 0 es cálido, por encima\n"
-      "es frío.",
-    [MSG_HELP_BALANCE] = "Más o menos de cada color.",
+      "0 es lo normal. Por debajo es cálido,\n"
+      "por encima es frío.",
+    [MSG_HELP_BALANCE] = 
+      "0 es lo normal. Más o menos de cada\n"
+      "color.",
     [MSG_PRESET_CUSTOM] = "A medida",
     [MSG_PRESET_CLEAN] = "Nítido",
     [MSG_PRESET_GBA] = "GBA",
