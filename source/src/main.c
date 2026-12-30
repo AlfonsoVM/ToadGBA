@@ -563,6 +563,76 @@ static void clear_old_text(void)
 }
 
 
+// The automatic clock. The frames that finish early do not need all the speed. It goes down
+// one step when all the frames of a while would have finished in time with it, and goes back
+// to the maximum as soon as one of them does not. Only the divider of the CPU changes: the
+// bus, the RAM and the GE are always at the maximum.
+
+#define AUTO_CLOCK_STEPS      4
+#define AUTO_CLOCK_GOOD_US    13000   // of the 16667 of a frame
+#define AUTO_CLOCK_LATE_US    15200
+#define AUTO_CLOCK_MIN_FRAMES 60
+#define AUTO_CLOCK_MAX_FRAMES 1920
+
+static const u16 auto_clock_mhz[AUTO_CLOCK_STEPS] = { 333, 266, 222, 166 };
+static u32 auto_clock_step = 0;
+static u32 auto_clock_frames = 0;
+static u32 auto_clock_wait = AUTO_CLOCK_MIN_FRAMES;
+static u32 auto_clock_longest = 0;
+
+static void set_auto_clock_step(u32 step)
+{
+  auto_clock_step = step;
+  auto_clock_frames = 0;
+  auto_clock_longest = 0;
+
+  if (__scePowerSetClockFrequency != NULL)
+    (*__scePowerSetClockFrequency)(333, auto_clock_mhz[step], 166);
+}
+
+static void update_auto_clock(u32 frame_us, u32 is_late)
+{
+  // Forget the last mistakes little by little
+  static u32 good_frames = 0;
+
+  if ((is_late != 0) || (frame_us > AUTO_CLOCK_LATE_US))
+  {
+    good_frames = 0;
+
+    if (auto_clock_step != 0)
+    {
+      set_auto_clock_step(0);
+      auto_clock_wait = LIMIT_MAX(auto_clock_wait * 2, AUTO_CLOCK_MAX_FRAMES);
+    }
+
+    auto_clock_frames = 0;
+    auto_clock_longest = 0;
+    return;
+  }
+
+  if ((++good_frames >= 3600) && (auto_clock_wait > AUTO_CLOCK_MIN_FRAMES))
+  {
+    good_frames = 0;
+    auto_clock_wait >>= 1;
+  }
+
+  if (frame_us > auto_clock_longest)
+    auto_clock_longest = frame_us;
+
+  if (++auto_clock_frames < auto_clock_wait)
+    return;
+
+  // It is less than this, because the RAM is as fast as before
+  if ((auto_clock_step < (AUTO_CLOCK_STEPS - 1)) &&
+      (((auto_clock_longest * auto_clock_mhz[auto_clock_step]) / auto_clock_mhz[auto_clock_step + 1]) < AUTO_CLOCK_GOOD_US))
+  {
+    set_auto_clock_step(auto_clock_step + 1);
+  }
+
+  auto_clock_frames = 0;
+  auto_clock_longest = 0;
+}
+
 static void synchronize(void)
 {
   static s32 fps = 60;
@@ -610,6 +680,12 @@ static void synchronize(void)
       // Six columns are the black bar at the left of the image at 170%
       sprintf(print_buffer, "%3ld/%02ld", (long)fps, (long)frames_drawn);
       print_string(print_buffer, 0, 0, COLOR15_WHITE, COLOR15_BLACK);
+
+      if ((option_clock_speed == PSP_CLOCK_AUTO) && (synchronize_flag != 0))
+      {
+        sprintf(print_buffer, "%3d   ", (int)auto_clock_mhz[auto_clock_step]);
+        print_string(print_buffer, 0, 12, COLOR15_WHITE, COLOR15_BLACK);
+      }
     }
   }
 
@@ -629,6 +705,12 @@ static void synchronize(void)
     used_frameskip_type = FRAMESKIP_MANUAL;
     // Scale skip value with speed: 2x→skip1, 3x→skip2, 4x→skip3
     used_frameskip_value = fast_forward_speed + 1;
+  }
+
+  if ((option_clock_speed == PSP_CLOCK_AUTO) && (last_sync_end_us != 0))
+  {
+    // With fast forward all the speed is needed
+    update_auto_clock((u32)(now_us - last_sync_end_us), (synchronize_flag == 0) || (real_frame_count > virtual_frame_count));
   }
 
   skip_next_frame = 0;
@@ -1283,6 +1365,13 @@ void error_msg(const char *text, u8 confirm)
 int set_cpu_clock(u32 psp_clock)
 {
   int ret = -1;
+
+  if (psp_clock == PSP_CLOCK_AUTO)
+  {
+    auto_clock_wait = AUTO_CLOCK_MIN_FRAMES;
+    set_auto_clock_step(0);
+    return 0;
+  }
 
   if (__scePowerSetClockFrequency != NULL)
   {

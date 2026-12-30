@@ -129,7 +129,7 @@
       "speed. Smart and Auto skip only if it\n"
       "is needed.",
     [MSG_HELP_FRAMESKIP_VALUE] = "Images in a row that can be skipped.",
-    [MSG_HELP_CLOCK] = "333 MHz is the fastest. Less uses less\nbattery.",
+    [MSG_HELP_CLOCK] = "333 MHz is the fastest. Auto lowers it when\nthe game does not need it, to save battery.",
     [MSG_HELP_FPS] = "Images per second, over the game.",
     [MSG_HELP_COMPATIBILITY] = 
       "For a game that fails. It is slower,\n"

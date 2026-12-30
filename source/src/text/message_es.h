@@ -129,7 +129,7 @@
       "perder velocidad. Smart y Auto saltan\n"
       "solo si hace falta.",
     [MSG_HELP_FRAMESKIP_VALUE] = "Imágenes seguidas que se pueden\nsaltar.",
-    [MSG_HELP_CLOCK] = "333 MHz es lo más rápido. Con menos\ngasta menos batería.",
+    [MSG_HELP_CLOCK] = "333 MHz es lo más rápido. Auto lo baja si\nal juego le sobra, para gastar menos.",
     [MSG_HELP_FPS] = "Imágenes por segundo, sobre el juego.",
     [MSG_HELP_COMPATIBILITY] = 
       "Para un juego que falle. Es más lento,\n"

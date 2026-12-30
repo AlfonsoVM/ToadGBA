@@ -1507,7 +1507,7 @@ static void build_menus(void)
   static const char *button[20];
   static const char *backlight[BACKLIGHT_MAX + 1] = { NULL, "1", "2", "3", "4", "5", "6", "7", "8", "9", "10" };
   static const char *confirm_button[] = { KEY_CIRCLE, KEY_CROSS };
-  static const char *clock_speed[] = { "222 MHz", "266 MHz", "300 MHz", "333 MHz" };
+  static const char *clock_speed[] = { "222 MHz", "266 MHz", "300 MHz", "333 MHz", "Auto" };
   static const char *image_format[] = { "PNG", "BMP" };
   static const char *volume[] = { "0%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%" };
   u32 i;
@@ -2692,7 +2692,7 @@ s32 load_game_config_file(void)
       option_screen_filter  = file_options[2] % 4;
       option_frameskip_type  = file_options[3] % 4;  // Auto, Manual, Off, Smart
       option_frameskip_value = file_options[4];
-      option_clock_speed     = file_options[5] % 4;
+      option_clock_speed     = file_options[5] % 5;
       option_sound_volume   = file_options[6] % 11;
 
       for (i = 0; i < 16; i++)
@@ -2831,7 +2831,7 @@ s32 load_config_file(void)
       psp_fps_debug       = file_options[3] % 2;
       option_frameskip_type  = file_options[4] % 4;  // Auto, Manual, Off, Smart
       option_frameskip_value = file_options[5];
-      option_clock_speed     = file_options[6] % 4;
+      option_clock_speed     = file_options[6] % 5;
       option_sound_volume   = file_options[7] % 11;
       option_stack_optimize = file_options[8] % 2;
       option_boot_mode      = file_options[9] % 2;

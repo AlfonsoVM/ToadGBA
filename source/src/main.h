@@ -51,6 +51,8 @@
 #define PSP_CLOCK_266 1
 #define PSP_CLOCK_300 2
 #define PSP_CLOCK_333 3
+// Only what each frame needs, see update_auto_clock()
+#define PSP_CLOCK_AUTO 4
 
 #define CONFIRMATION_NONE  0
 #define CONFIRMATION_CONT  1
