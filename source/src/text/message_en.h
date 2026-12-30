@@ -339,6 +339,7 @@
     [MSG_NOTICE_SOLAR] = "SELECT + up/down: more or less sun",
     [MSG_NOTICE_SUN] = "Sun %d/%d",
     [MSG_ERR_LOAD_GAMEPACK] = "Could not load the game file.",
+    [MSG_ERR_ZIP_SIZE] = "This ZIP is too big for the memory of this PSP.\nTake the .gba out of the ZIP and load it.",
     [MSG_ERR_OPEN_GAMEPACK] = "Could not open the game file.",
     [MSG_ERR_START_CALLBACK_THREAD] = "Could not start the callback thread.",
     [MSG_ERR_RESERVE_AUDIO_CHANNEL] = "Could not reserve an audio channel.",

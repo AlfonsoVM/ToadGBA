@@ -1192,10 +1192,12 @@ int user_main(int argc, char *argv[])
 
   if (argc > 1)
   {
-    if (load_gamepak((char *)argv[1]) < 0)
+    const s32 load_result = load_gamepak((char *)argv[1]);
+
+    if (load_result < 0)
     {
       clear_screen(COLOR32_BLACK);
-      error_msg(MSG[MSG_ERR_LOAD_GAMEPACK], CONFIRMATION_QUIT);
+      error_msg(MSG[(load_result == LOAD_ERROR_ZIP_SIZE) ? MSG_ERR_ZIP_SIZE : MSG_ERR_LOAD_GAMEPACK], CONFIRMATION_QUIT);
       quit();
     }
   }
@@ -1212,10 +1214,12 @@ int user_main(int argc, char *argv[])
       // load_file() sets cwd to the directory containing the selected file and writes
       // either a bare filename (normal pick) or a full path (recent game) into load_filename.
       // Pass it straight to load_gamepak — same as menu_load_file() does.
-      if (load_gamepak(load_filename) < 0)
+      const s32 load_result = load_gamepak(load_filename);
+
+      if (load_result < 0)
       {
         clear_screen(COLOR32_BLACK);
-        error_msg(MSG[MSG_ERR_LOAD_GAMEPACK], CONFIRMATION_CONT);
+        error_msg(MSG[(load_result == LOAD_ERROR_ZIP_SIZE) ? MSG_ERR_ZIP_SIZE : MSG_ERR_LOAD_GAMEPACK], CONFIRMATION_CONT);
         menu();
         is_started = 1;
       }

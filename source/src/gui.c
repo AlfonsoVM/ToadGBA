@@ -2149,10 +2149,12 @@ static void load_game(void)
   if (load_file(file_ext, filename_buffer, dir_roms) != 0)
     return;
 
-  if (load_gamepak(filename_buffer) < 0)
+  const s32 load_result = load_gamepak(filename_buffer);
+
+  if (load_result < 0)
   {
     clear_screen(COLOR32_BLACK);
-    error_msg(MSG[MSG_ERR_LOAD_GAMEPACK], CONFIRMATION_CONT);
+    error_msg(MSG[(load_result == LOAD_ERROR_ZIP_SIZE) ? MSG_ERR_ZIP_SIZE : MSG_ERR_LOAD_GAMEPACK], CONFIRMATION_CONT);
     close_gamepak();
     return;
   }
