@@ -305,7 +305,6 @@
     [MSG_ERR_SS_PNG_0] = "No hay memoria para el PNG.",
     [MSG_ERR_SS_PNG_1] = "No se pudo crear la imagen PNG.",
     [MSG_LOADING_ROM] = "Cargando...",
-    [MSG_SEARCHING_BACKUP_ID] = "Buscando el tipo de guardado",
     [MSG_GBA_SLEEP_MODE] = "Modo de reposo",
     [MSG_NOTICE_GYRO] = "En este juego el stick sirve para girar",
     [MSG_NOTICE_SOLAR] = "SELECT + arriba/abajo: más o menos sol",

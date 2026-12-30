@@ -44,7 +44,6 @@ struct SZIPFileHeader
   s16 ExtraFieldLength;
 }  __attribute__((packed));
 
-void draw_progress(u32 output_size, u32 total_size);
 
 
 s32 load_file_zip(char *filename)
@@ -140,7 +139,7 @@ s32 load_file_zip(char *filename)
               FILE_READ(fd, cbuffer, ZIP_BUFFER_SIZE);
             }
 
-            draw_progress((u32)stream.total_out, (u32)retval);
+            draw_loading_progress((u32)stream.total_out, (u32)retval);
             flip_screen(0);
           }
 
@@ -159,11 +158,3 @@ outcode:
 
   return retval;
 }
-
-void draw_progress(u32 output_size, u32 total_size)
-{
-  draw_box_line(140 - 4, 140 - 4, 340 + 4, 165 + 4, COLOR15_WHITE);
-  draw_box_line(140 - 3, 140 - 3, 340 + 3, 165 + 3, COLOR15_WHITE);
-  draw_box_fill(140, 140, 140 + ((u64)output_size * 200 / total_size), 165, COLOR15_WHITE);
-}
-

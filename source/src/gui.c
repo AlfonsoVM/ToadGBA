@@ -770,6 +770,109 @@ static u32 get_cover_to_load(CoverSlot *cover, u32 count, u32 num, u32 selected,
   return 0;
 }
 
+/*----- Loading a game -----*/
+
+#define LOADING_X     MENU_CENTER_X(GBA_SCREEN_WIDTH)
+#define LOADING_Y     36
+#define LOADING_BAR_Y 222
+#define MENU_CENTER_X(width) ((PSP_SCREEN_WIDTH - (width)) / 2)
+
+static u16 *loading_cover = NULL;
+static COVER_STATE_TYPE loading_cover_state = COVER_EMPTY;
+
+// The browser already has the cover of the game, or knows that there is none
+
+static void keep_loading_cover(CoverSlot *slot)
+{
+  if (slot == NULL)
+    return;
+
+  loading_cover_state = slot->state;
+
+  if (slot->state == COVER_LOADED)
+  {
+    loading_cover = slot->screen;
+    slot->screen = NULL;
+  }
+}
+
+void free_loading_screen(void)
+{
+  free(loading_cover);
+  loading_cover = NULL;
+  loading_cover_state = COVER_EMPTY;
+}
+
+static void draw_loading_text(const char *text, u16 y, u16 color)
+{
+  print_string(text, MENU_CENTER_X(print_width(text) * FONTWIDTH), y, color, BG_NO_FILL);
+}
+
+static void draw_loading_screen(const char *title)
+{
+  char time_str[40];
+  char batt_str[40];
+  u16 color_batt = COLOR_BATT_NORMAL;
+
+  update_status_string(time_str, batt_str, &color_batt);
+  draw_menu_frame("", time_str, batt_str, color_batt);
+
+  draw_box_fill(LOADING_X - 1, LOADING_Y - 1, LOADING_X + GBA_SCREEN_WIDTH, LOADING_Y + GBA_SCREEN_HEIGHT, COLOR_BAR);
+
+  if (loading_cover != NULL)
+  {
+    blit_to_screen(loading_cover, GBA_SCREEN_WIDTH, GBA_SCREEN_HEIGHT, LOADING_X, LOADING_Y);
+  }
+  else
+  {
+    print_string("     @ @", X_POS_CENTER, 98, COLOR15_GREEN, BG_NO_FILL);
+    print_string("    (   )", X_POS_CENTER, 108, COLOR15_GREEN, BG_NO_FILL);
+    print_string("   _) (_", X_POS_CENTER, 118, COLOR15_GREEN, BG_NO_FILL);
+  }
+
+  draw_loading_text(title, 204, COLOR_TITLE);
+  draw_loading_text(MSG[MSG_LOADING_ROM], 233, COLOR_DIM_TEXT);
+  draw_loading_progress(0, 1);
+}
+
+void show_loading_screen(const char *game)
+{
+  const char *name = strrchr(game, '/');
+  const char *ext = strrchr(game, '.');
+  char title[60];
+  u32 length;
+
+  name = (name != NULL) ? (name + 1) : game;
+  length = (ext > name) ? (u32)(ext - name) : strlen(name);
+  snprintf(title, sizeof(title), "%.*s", (int)length, name);
+
+  if (loading_cover_state == COVER_EMPTY)
+  {
+    loading_cover = (u16 *)malloc(GBA_SCREEN_SIZE);
+
+    if ((loading_cover != NULL) && (load_cover(game, loading_cover, NULL) == 0))
+    {
+      free(loading_cover);
+      loading_cover = NULL;
+    }
+  }
+
+  // In the two buffers, so that only the bar has to be drawn later
+  draw_loading_screen(title);
+  flip_screen(1);
+  draw_loading_screen(title);
+}
+
+void draw_loading_progress(u32 done, u32 total)
+{
+  const u32 width = ((u64)done * GBA_SCREEN_WIDTH) / total;
+
+  draw_box_fill(LOADING_X, LOADING_BAR_Y, LOADING_X + GBA_SCREEN_WIDTH - 1, LOADING_BAR_Y + 4, COLOR_PANEL);
+
+  if (width != 0)
+    draw_box_fill(LOADING_X, LOADING_BAR_Y, LOADING_X + width - 1, LOADING_BAR_Y + 4, COLOR_ACCENT);
+}
+
 static void draw_file_browser(const FileList *list, u32 selected, u32 first, const char *path, const char *title, const char *info, u16 *cover, u32 is_folder_mode, u32 is_rom)
 {
   static char time_str[40];
@@ -855,6 +958,7 @@ s32 load_file(const char **wildcards, char *result, char *default_dir_name)
   u32 is_rom = 0;
   s32 return_value = 1;
   CoverSlot cover[MAX_COVERS];
+  CoverSlot *kept_cover = NULL;
   u32 cover_count = 0;
   u32 i;
 
@@ -1014,6 +1118,9 @@ s32 load_file(const char **wildcards, char *result, char *default_dir_name)
             chdir(entry->name);
           }
 
+          if (return_value == 0)
+            kept_cover = find_cover(cover, cover_count, selected);
+
           repeat = 0;
           break;
 
@@ -1050,6 +1157,9 @@ s32 load_file(const char **wildcards, char *result, char *default_dir_name)
 
   if (cover_count != 0)
     set_cpu_clock(PSP_CLOCK_222);
+
+  if (return_value == 0)
+    keep_loading_cover(kept_cover);
 
   for (i = 0; i < cover_count; i++)
     free(cover[i].screen);

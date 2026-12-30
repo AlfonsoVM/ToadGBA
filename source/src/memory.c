@@ -3751,6 +3751,8 @@ static s32 load_game_config(char *gamepak_title, char *gamepak_code, char *gamep
 }
 
 
+#define LOADING_PART_SIZE (512 * 1024)
+
 static s32 load_gamepak_raw(char *name)
 {
   SceUID gamepak_file;
@@ -3771,7 +3773,21 @@ static s32 load_gamepak_raw(char *name)
     // probably want to load it later
     if (_gamepak_size <= gamepak_ram_buffer_size)
     {
-      FILE_READ(gamepak_file, gamepak_rom, _gamepak_size);
+      u32 done = 0;
+
+      // In parts, to move the bar
+      while (done < _gamepak_size)
+      {
+        const u32 left = _gamepak_size - done;
+        const u32 size = (left < LOADING_PART_SIZE) ? left : LOADING_PART_SIZE;
+
+        FILE_READ(gamepak_file, gamepak_rom + done, size);
+        done += size;
+
+        draw_loading_progress(done, _gamepak_size);
+        flip_screen(0);
+      }
+
       FILE_CLOSE(gamepak_file);
       
       // Validate GBA ROM header - check for Nintendo logo at 0x04-0xA0
@@ -3832,34 +3848,9 @@ s32 load_gamepak(char *name)
   s32 file_size = -1;
   gamepak_file_large = -1;
 
-  draw_box_alpha(110, 50, 370, 220, 0xBF000000);
-  draw_box_line(120, 60, 360, 210, COLOR15_WHITE);
-  
-  // Draw cute ASCII frog
-  print_string("     @ @", X_POS_CENTER, 75, COLOR15_GREEN, BG_NO_FILL);
-  print_string("    (   )", X_POS_CENTER, 85, COLOR15_GREEN, BG_NO_FILL);
-  print_string("   _) (_", X_POS_CENTER, 95, COLOR15_GREEN, BG_NO_FILL);
-  
-  if (option_language == 0 || option_language == 1)
-	print_string(MSG[MSG_LOADING_ROM], X_POS_CENTER, 115, COLOR15_WHITE, BG_NO_FILL);
-  else
-	print_string_gbk(MSG[MSG_LOADING_ROM], X_POS_CENTER, 115, COLOR15_WHITE, BG_NO_FILL);
-  flip_screen(1);
-  draw_box_alpha(110, 50, 370, 220, 0xBF000000);
-  draw_box_line(120, 60, 360, 210, COLOR15_WHITE);
-  
-  // Draw cute ASCII frog
-  print_string("     @ @", X_POS_CENTER, 75, COLOR15_GREEN, BG_NO_FILL);
-  print_string("    (   )", X_POS_CENTER, 85, COLOR15_GREEN, BG_NO_FILL);
-  print_string("   _) (_", X_POS_CENTER, 95, COLOR15_GREEN, BG_NO_FILL);
-  
-  if (option_language == 0 || option_language == 1)
-	print_string(MSG[MSG_LOADING_ROM], X_POS_CENTER, 115, COLOR15_WHITE, BG_NO_FILL);
-  else
-	print_string_gbk(MSG[MSG_LOADING_ROM], X_POS_CENTER, 115, COLOR15_WHITE, BG_NO_FILL);
-
   scePowerLock(0);
   set_cpu_clock(PSP_CLOCK_333);
+  show_loading_screen(name);
 
   if (!strcasecmp(dot_position, ".zip") || !strcasecmp(dot_position, ".gbz"))
   {
@@ -3870,11 +3861,6 @@ s32 load_gamepak(char *name)
   if (!strcasecmp(dot_position, ".gba") || !strcasecmp(dot_position, ".agb") || !strcasecmp(dot_position, ".bin"))
   {
     file_size = load_gamepak_raw(name);
-	if (option_language == 0 || option_language == 1)
-		print_string(MSG[MSG_SEARCHING_BACKUP_ID], X_POS_CENTER, 148, COLOR15_WHITE, BG_NO_FILL);
-    else
-		print_string_gbk(MSG[MSG_SEARCHING_BACKUP_ID], X_POS_CENTER, 148, COLOR15_WHITE, BG_NO_FILL);
-    flip_screen(1);
   }
 
   if (file_size > 0)
@@ -3939,6 +3925,7 @@ s32 load_gamepak(char *name)
       show_game_notice("", 0);
   }
 
+  free_loading_screen();
   set_cpu_clock(PSP_CLOCK_222);
   scePowerUnlock(0);
 
