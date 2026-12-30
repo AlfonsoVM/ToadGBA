@@ -37,6 +37,7 @@ void add_recent_game(const char *game_path);
 
 s32 load_game_config_file(void);
 s32 load_config_file(void);
+void load_picture_config_file(void);
 s32 save_config_file(void);
 
 s32 load_dir_cfg(char *file_name);

@@ -210,6 +210,8 @@ typedef u32 FIXED08_24;
 #include "input.h"
 #include "sound.h"
 #include "main.h"
+#include "color.h"
+#include "backlight.h"
 
 #include "ku_bridge.h"
 #include "exception.h"

@@ -21,13 +21,13 @@ EXTRA_TARGETS = EBOOT.PBP
 
 COMMON_FILE = \
  common.h \
- cpu.h cpu_common.h memory.h video.h input.h sound.h main.h message.h mh_print.h gui.h menu_draw.h cover.h zip.h png.h \
+ cpu.h cpu_common.h memory.h video.h input.h sound.h main.h message.h mh_print.h gui.h menu_draw.h cover.h color.h backlight.h zip.h png.h \
  ku_bridge.h exception.h ch_print.h
 
 MAINOBJS = \
- cpu.o memory.o video.o input.o sound.o main.o message.o mh_print.o gui.o menu_draw.o cover.o zip.o png.o \
+ cpu.o memory.o video.o input.o sound.o main.o message.o mh_print.o gui.o menu_draw.o cover.o color.o backlight.o backlight_prx.o zip.o png.o \
  mips_stub.o volatile_mem.o free_bios.o \
- ku_bridge.o exception.o cheats.o ch_print.o gba_cc_lut.o
+ ku_bridge.o exception.o cheats.o ch_print.o
 
 OBJZ = adler32.o crc32.o deflate.o infback.o inffast.o inflate.o inftrees.o trees.o zutil.o
 OBJG = compress.o uncompr.o gzclose.o gzlib.o gzread.o gzwrite.o
@@ -66,3 +66,8 @@ LIBS = src/libpower/libpsppower.a -lpspgu -lpsprtc -lpspaudio -lpspkubridge -lps
 
 include ${PSPSDK}/lib/build.mak
 
+# The light of the screen needs a module of the kernel, that goes inside the EBOOT
+backlight_prx.o: prx/backlight/backlight.prx
+
+prx/backlight/backlight.prx: prx/backlight/main.c prx/backlight/backlight.exp
+	$(MAKE) -C prx/backlight

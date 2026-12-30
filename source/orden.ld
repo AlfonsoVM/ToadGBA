@@ -88,7 +88,7 @@
   . = ALIGN(64); *sound.o(.bss.direct_sound_channel)
   . = ALIGN(8); *main.o(.bss.last_sync_end_us.3)
   . = ALIGN(8); *memory.o(.bss.gamepak_size)
-  . = ALIGN(64); *memory.o(.bss.palette_ram)
+  . = ALIGN(64); *video.o(.bss.screen_palette)
   . = ALIGN(64); *memory.o(.bss.oam_ram)
   . = ALIGN(16); *video.o(.bss.layer_order)
   . = ALIGN(8); *video.o(.bss.line_affine_y)
