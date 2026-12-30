@@ -10,7 +10,10 @@
 #define COVER_H
 
 // Read a PNG image into a 240x160 screen, reduced to fit and centered. Returns 0 if it
-// can not be done.
-u32 load_png_image(const char *path, u16 *screen, u16 background);
+// can not be done, or COVER_STOPPED if must_stop (it can be NULL) returned something other
+// than 0 before the end.
+#define COVER_STOPPED 2
+
+u32 load_png_image(const char *path, u16 *screen, u16 background, u32 (*must_stop)(void));
 
 #endif /* COVER_H */
