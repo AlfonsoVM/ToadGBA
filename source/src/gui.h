@@ -49,6 +49,13 @@ void action_savestate(void);
 
 void init_overlays_at_boot(void);
 void create_cover_folder(void);
+
+// What is seen while a game is being loaded. The game can be a path or a file of the
+// current directory.
+void show_loading_screen(const char *game);
+void draw_loading_progress(u32 done, u32 total);
+void free_loading_screen(void);
+
 void load_recent_games(void);
 
 

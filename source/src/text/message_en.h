@@ -306,7 +306,6 @@
     [MSG_ERR_SS_PNG_0] = "Could not allocate memory for the PNG.",
     [MSG_ERR_SS_PNG_1] = "Could not encode the PNG image.",
     [MSG_LOADING_ROM] = "Loading...",
-    [MSG_SEARCHING_BACKUP_ID] = "Looking for the kind of save",
     [MSG_GBA_SLEEP_MODE] = "Sleep mode",
     [MSG_NOTICE_GYRO] = "In this game the analog stick turns the console",
     [MSG_NOTICE_SOLAR] = "SELECT + up/down: more or less sun",
