@@ -3840,7 +3840,19 @@ s32 load_gamepak(char *name)
 {
   // Save the original full path for lastPlayed before any processing
   char original_full_path[MAX_PATH];
-  strcpy(original_full_path, name);
+
+  // A file of the current directory, that will be another one the next time
+  if ((name[0] != '/') && (strstr(name, ":/") == NULL) && (getcwd(original_full_path, MAX_PATH - strlen(name) - 1) != NULL))
+  {
+    if (original_full_path[strlen(original_full_path) - 1] != '/')
+      strcat(original_full_path, "/");
+
+    strcat(original_full_path, name);
+  }
+  else
+  {
+    strcpy(original_full_path, name);
+  }
 
   char *dot_position = strrchr(name, '.');
   char cheats_filename[MAX_FILE];
@@ -4274,7 +4286,7 @@ s32 load_last_played_game(char *game_path, int max_path_length)
 // Hidden slot 11 for auto-resume feature
 #define AUTO_RESUME_SLOT 11
 
-void save_auto_resume_state(void)
+void save_auto_resume_state(u16 *screen)
 {
   char savestate_filename[MAX_PATH];
   char savestate_ext[16];
@@ -4293,13 +4305,7 @@ void save_auto_resume_state(void)
   sprintf(savestate_ext, "_%d.svs", AUTO_RESUME_SLOT);
   change_ext(gamepak_filename, savestate_filename, savestate_ext);
   
-  // Save state with a dummy screen capture for auto-save
-  u16 *dummy_screen = (u16 *)safe_malloc(GBA_SCREEN_SIZE);
-  if (dummy_screen != NULL) {
-    memset(dummy_screen, 0, GBA_SCREEN_SIZE);  // Fill with black screen
-    save_state(savestate_filename, dummy_screen);
-    free(dummy_screen);
-  }
+  save_state(savestate_filename, screen);
 }
 
 s32 load_auto_resume_state(void)

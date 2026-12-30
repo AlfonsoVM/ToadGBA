@@ -1426,6 +1426,7 @@ static u32 menu_depth;
 static u32 menu_just_opened;
 
 static u32 menu_repeat;
+static u32 menu_has_changes;        // of the options
 static u32 menu_return_value;
 static u32 menu_has_no_game;
 
@@ -2316,6 +2317,7 @@ static void run_menu_action(MENU_ACTION action)
 
     case ACTION_DEFAULTS:
       restore_defaults();
+      menu_has_changes = 1;
       break;
 
     case ACTION_DIR_ROMS:
@@ -2609,6 +2611,7 @@ static void change_option(MenuOptionType *option, s32 step)
   }
 
   *(option->value) = option->min + (position * option->step);
+  menu_has_changes = 1;
 
   if (option->changed != NULL)
     option->changed();
@@ -2622,11 +2625,8 @@ u32 menu(void)
   u32 counter = 0;
   u32 i;
 
-  // Auto-save state before entering menu (only if auto save/load is enabled)
-  if (option_auto_save_state != 0)
-    save_auto_resume_state();
-
   menu_repeat = 1;
+  menu_has_changes = 0;
   menu_return_value = 0;
   menu_has_no_game = 0;
   menu_state_action = 0;
@@ -2644,6 +2644,11 @@ u32 menu(void)
   sound_pause = 1;
 
   current_screen = copy_screen();
+
+  // Before the rest, while there is more memory
+  if (option_auto_save_state != 0)
+    save_auto_resume_state(current_screen);
+
   preview_screen = (u16 *)safe_malloc(GBA_SCREEN_SIZE);
   source_screen  = copy_screen_without_color_options(current_screen);
 
@@ -2790,6 +2795,10 @@ u32 menu(void)
   while (get_pad_input(0x0001FFFF) != 0);
 
   free_menu_screens();
+
+  // Not only when leaving ToadGBA, because the PSP can be turned off before
+  if (menu_has_changes != 0)
+    save_config_file();
 
   set_sound_volume();
   set_cpu_clock(option_clock_speed);

@@ -226,7 +226,7 @@ s32 load_backup(char *name);
 void save_last_played_game(char *game_path);
 s32 load_last_played_game(char *game_path, int max_path_length);
 
-void save_auto_resume_state(void);
+void save_auto_resume_state(u16 *screen);
 s32 load_auto_resume_state(void);
 
 u32 read_eeprom(void);
