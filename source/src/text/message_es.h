@@ -43,7 +43,7 @@
     [MSG_HELP_QUIT] = "Guardar las opciones y volver al menú\nde la PSP.",
     [MSG_PICTURE_PRESET] = "Ajuste rápido : %s",
     [MSG_PICTURE_SIZE] = "Tamaño : %s",
-    [MSG_PICTURE_ZOOM] = "Tamaño a medida : %d%%",
+    [MSG_PICTURE_ZOOM] = "Ajustar tamaño : %d%%",
     [MSG_PICTURE_FILTER] = "Filtro : %s",
     [MSG_PICTURE_GRID] = "Rejilla : %s",
     [MSG_PICTURE_BLEND] = "Mezclar imágenes : %s",
@@ -60,17 +60,34 @@
     [MSG_HELP_PRESET] = 
       "Filtro, rejilla, mezcla y color de una\n"
       "vez. Luego los puedes cambiar.",
-    [MSG_HELP_SIZE] = "Cuánto ocupa el juego en la pantalla\nde la PSP.",
-    [MSG_HELP_ZOOM] = "170% ocupa todo el alto, con la forma\nde la GBA.",
+    [MSG_HELP_SIZE] =
+      "Recomendado. Lo más grande posible con\n"
+      "la forma de la GBA: nada se estira ni\n"
+      "se corta.",
+    [MSG_HELP_SIZE_150] = "Algo más pequeño, con negro alrededor.\nLa forma de la GBA.",
+    [MSG_HELP_SIZE_ORIGINAL] = "Cada píxel de la GBA es uno de la PSP.\nPequeño y exacto.",
+    [MSG_HELP_SIZE_STRETCH] = "Toda la pantalla, sin negro a los\nlados. Todo se ve algo más ancho.",
+    [MSG_HELP_SIZE_4_3] = "Como una tele antigua. Todo se ve algo\nmás estrecho.",
+    [MSG_HELP_SIZE_FILL] = "Toda la pantalla sin estirar, pero se\npierde lo de arriba y lo de abajo.",
+    [MSG_HELP_SIZE_CUSTOM] = "Lo eliges tú en la opción de debajo.",
+    [MSG_HELP_ZOOM] = "Para elegir cualquier tamaño. 170% es\nCompleto. A partir de ahí se corta.",
     [MSG_HELP_FILTER] = "Cómo se agrandan los píxeles. Sharp\nBilinear es nítido y parejo.",
     [MSG_HELP_GRID] = 
       "Líneas oscuras entre los píxeles, como\n"
       "en la pantalla de una GBA. Necesita\n"
       "150% o más.",
-    [MSG_HELP_BLEND] = 
-      "Junta dos imágenes, como la pantalla\n"
-      "lenta de la GBA. Auto lo hace solo si\n"
-      "el juego parpadea.",
+    [MSG_HELP_BLEND] =
+      "Lo más nítido al moverse. Las sombras\n"
+      "o luces que deberían ser transparentes\n"
+      "pueden parpadear en algunos juegos.",
+    [MSG_HELP_BLEND_ON] =
+      "Junta siempre cada imagen con la\n"
+      "anterior, como la GBA. Sin parpadeos,\n"
+      "pero lo que se mueve deja estela.",
+    [MSG_HELP_BLEND_AUTO] =
+      "Recomendado. Algunos juegos parpadean\n"
+      "para simular transparencias. Lo quita\n"
+      "solo ahí; el resto sigue nítido.",
     [MSG_HELP_BACKLIGHT] = 
       "Luz de la PSP con ToadGBA abierto. Si\n"
       "pulsas el botón de la luz de la\n"
@@ -98,13 +115,13 @@
     [MSG_PRESET_SP] = "GBA SP",
     [MSG_PRESET_MICRO] = "GB Micro",
     [MSG_PRESET_FASTEST] = "Más rápido",
+    [MSG_SIZE_FULL] = "Completo",
+    [MSG_SIZE_150] = "Mediano",
     [MSG_SIZE_100] = "Original",
-    [MSG_SIZE_150] = "150%",
-    [MSG_SIZE_150_SOFTWARE] = "150% software",
-    [MSG_SIZE_CUSTOM] = "A medida",
-    [MSG_SIZE_4_3] = "4:3",
     [MSG_SIZE_STRETCH] = "Estirado",
+    [MSG_SIZE_4_3] = "4:3",
     [MSG_SIZE_FILL] = "Llenar, recorta",
+    [MSG_SIZE_CUSTOM] = "A medida",
     [MSG_FILTER_OFF] = "No",
     [MSG_FILTER_BILINEAR] = "Bilinear",
     [MSG_FILTER_SHARP] = "Sharp Bilinear",
@@ -132,7 +149,10 @@
       "perder velocidad. Smart y Auto saltan\n"
       "solo si hace falta.",
     [MSG_HELP_FRAMESKIP_VALUE] = "Imágenes seguidas que se pueden\nsaltar.",
-    [MSG_HELP_CLOCK] = "333 MHz es lo más rápido. Auto lo baja si\nal juego le sobra, para gastar menos.",
+    [MSG_HELP_CLOCK] =
+      "333 MHz es lo más rápido. Auto lo baja\n"
+      "cuando al juego le sobra, para gastar\n"
+      "menos batería.",
     [MSG_HELP_FPS] = "Imágenes por segundo, sobre el juego.",
     [MSG_HELP_COMPATIBILITY] = 
       "Para un juego que falle. Es más lento,\n"
@@ -254,7 +274,7 @@
     [MSG_BROWSER_NOT_SAVED] = "Partida guardada: no",
     [MSG_NOTICE_CAPTURE] = "Captura guardada",
     [MSG_NOTICE_BACKLIGHT] = "Esta PSP no lo permite",
-    [MSG_BACKLIGHT_SYSTEM] = "Botón de la PSP",
+    [MSG_BACKLIGHT_SYSTEM] = "Botón PSP",
     [MSG_NO_GAME] = "Sin juego",
     [MSG_DAYW_0] = "dom",
     [MSG_DAYW_1] = "lun",
