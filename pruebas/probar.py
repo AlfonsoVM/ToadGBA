@@ -69,6 +69,9 @@ def ejecutar(nombre, rom, modelo, a, trabajo):
         b"snapshot_directory = ms0:/PICTURE", b"cheat_directory = cheat",
         b"overlay_directory = overlays")))
     (d / "toadgba.cfg").write_bytes(config())
+    # Los colores del juego, sin perfil: TGC1, perfil, brillo, contraste, saturacion...
+    (d / "picture.cfg").write_bytes(struct.pack("<16I", 0x31434754, 0, 100, 100, 100, 0,
+        100, 100, 100, *[0] * 7))
     (d / "lastPlayed").write_bytes(b"ms0:/PSP/GAME/ToadGBA/roms/t.gba")
     ini = trabajo / f"modelo-{modelo}.ini"
     ini.write_text(f"[SystemParam]\nPSPModel = {MODELOS[modelo]}\n")
