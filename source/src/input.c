@@ -339,8 +339,8 @@ u32 update_input(void)
       const s32 way = (turn < 0) ? -turn : turn;
       const s32 slow = ((3 * GYRO_STICK_MAX) + (7 * way)) / 10;
 
-      turn = (((turn * way) / GYRO_STICK_MAX) * slow * GYRO_RANGE(option_analog_sensitivity)) /
-       (GYRO_STICK_MAX * GYRO_STICK_MAX);
+      turn = (turn * way * slow * GYRO_RANGE(option_analog_sensitivity)) /
+       (GYRO_STICK_MAX * GYRO_STICK_MAX * GYRO_STICK_MAX);
     }
 
     gyro_sensor = 0x700 + turn;
