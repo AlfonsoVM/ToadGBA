@@ -633,10 +633,16 @@ const u8 arm_to_mips_reg[] =
 #define generate_branch_patch_unconditional(dest, offset)                     \
   *((u32 *)(dest)) = (mips_opcode_j << 26) | ((mips_absolute_offset(offset)) & 0x3FFFFFF)
 
+#define is_idle_branch_thumb(new_pc)                                          \
+  is_idle_loop(opcodes.thumb, block_start_pc, new_pc, pc)                     \
+
+#define is_idle_branch_arm(new_pc)                                            \
+  (0)                                                                         \
+
 #define generate_branch_no_cycle_update(type, writeback_location, new_pc)     \
 {                                                                             \
   s32 i;                                                                      \
-  u32 flag = 0;                                                               \
+  u32 flag = is_idle_branch_##type(new_pc);                                   \
                                                                               \
   for (i = 0; i < idle_loop_targets; i++)                                     \
   {                                                                           \
