@@ -47,14 +47,14 @@
     [MSG_PICTURE_BLEND] = "Frame blending : %s",
     [MSG_PICTURE_BACKLIGHT] = "Screen light : %s",
     [MSG_PICTURE_COLOR] = "Color profile : %s",
-    [MSG_PICTURE_BRIGHTNESS] = "Brightness : %d%%",
-    [MSG_PICTURE_CONTRAST] = "Contrast : %d%%",
-    [MSG_PICTURE_SATURATION] = "Saturation : %d%%",
-    [MSG_PICTURE_TEMPERATURE] = "Temperature : %+d",
+    [MSG_PICTURE_BRIGHTNESS] = "Brightness : %s",
+    [MSG_PICTURE_CONTRAST] = "Contrast : %s",
+    [MSG_PICTURE_SATURATION] = "Saturation : %s",
+    [MSG_PICTURE_TEMPERATURE] = "Temperature : %s",
     [MSG_PICTURE_BALANCE] = "Red, green and blue",
-    [MSG_BALANCE_RED] = "Red : %d%%",
-    [MSG_BALANCE_GREEN] = "Green : %d%%",
-    [MSG_BALANCE_BLUE] = "Blue : %d%%",
+    [MSG_BALANCE_RED] = "Red : %s",
+    [MSG_BALANCE_GREEN] = "Green : %s",
+    [MSG_BALANCE_BLUE] = "Blue : %s",
     [MSG_HELP_PRESET] = 
       "Filter, grid, blending and color at\n"
       "once. You can change them later.",
@@ -76,12 +76,19 @@
       "Colors like the ones of each screen.\n"
       "Off has the colors of the game.",
     [MSG_HELP_BRIGHTNESS] = 
-      "More or less detail in the dark parts.\n"
-      "Black and white do not change.",
-    [MSG_HELP_CONTRAST] = "Difference between light and dark.",
-    [MSG_HELP_SATURATION] = "0% is black and white.",
-    [MSG_HELP_TEMPERATURE] = "Below 0 is warm, above is cool.",
-    [MSG_HELP_BALANCE] = "More or less of each color.",
+      "0 is normal. More or less detail in\n"
+      "the dark parts.",
+    [MSG_HELP_CONTRAST] = 
+      "0 is normal. Difference between light\n"
+      "and dark.",
+    [MSG_HELP_SATURATION] = 
+      "0 is normal, -20 is black and white.",
+    [MSG_HELP_TEMPERATURE] = 
+      "0 is normal. Below it is warm, above\n"
+      "it is cool.",
+    [MSG_HELP_BALANCE] = 
+      "0 is normal. More or less of each\n"
+      "color.",
     [MSG_PRESET_CUSTOM] = "Custom",
     [MSG_PRESET_CLEAN] = "Clean",
     [MSG_PRESET_GBA] = "GBA",
