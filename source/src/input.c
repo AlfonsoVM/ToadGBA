@@ -128,7 +128,11 @@ u32 gyro_sensor = 0x700;
 u32 solar_sensor_level = 0;
 
 #define GYRO_DEAD_ZONE 24
-#define GYRO_RANGE     0x300
+#define GYRO_STICK_MAX (127 - GYRO_DEAD_ZONE)
+
+// Each unit of the sensor is 0.88 degrees per second in WarioWare Twisted. With the usual
+// sensitivity, 4, the stick turns at most 240 degrees per second.
+#define GYRO_RANGE     55
 
 static void trigger_key(u32 key);
 
@@ -310,7 +314,11 @@ u32 update_input(void)
     else
       turn = (turn > 0) ? (turn - GYRO_DEAD_ZONE) : (turn + GYRO_DEAD_ZONE);
 
-    gyro_sensor = 0x700 + ((turn * GYRO_RANGE) / (127 - GYRO_DEAD_ZONE));
+    // Half of the way is a quarter of the speed, so the slow turns are easy to do
+    turn = (turn * ((turn < 0) ? -turn : turn)) / GYRO_STICK_MAX;
+    turn = (turn * GYRO_RANGE * (s32)(option_analog_sensitivity + 1)) / GYRO_STICK_MAX;
+
+    gyro_sensor = 0x700 + turn;
   }
   else if ((option_enable_analog != 0) && ((ctrl_data.Buttons & PSP_CTRL_HOLD) == 0))
   {
