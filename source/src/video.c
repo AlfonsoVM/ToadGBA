@@ -5088,9 +5088,9 @@ static void apply_grid_overlay_gu(void)
 {
   // Brightness of the lines (0 to 255), their width (256 is a GBA pixel), and how much
   // light is added to the whole screen to make up for them (255 is the double)
-  static const u8 grid_brightness[GRID_MAX + 1] = { 255, 208, 168, 128 };
-  static const u8 grid_width[GRID_MAX + 1]      = {   0, 112, 128, 128 };
-  static const u8 grid_light[GRID_MAX + 1]      = {   0,  16,  28,  40 };
+  static const u8 grid_brightness[GRID_MAX + 1] = { 255, 208, 176, 144 };
+  static const u8 grid_width[GRID_MAX + 1]      = {   0, 112, 112, 112 };
+  static const u8 grid_light[GRID_MAX + 1]      = {   0,  16,  48,  84 };
   static u32 last_dx = ~0u, last_dy, last_dw, last_dh, last_grid;
   static u32 count;
 
@@ -5127,14 +5127,15 @@ static void apply_grid_overlay_gu(void)
   sceGuStart(GU_DIRECT, display_list_grid);
   sceGuDisable(GU_TEXTURE_2D);
   sceGuEnable(GU_BLEND);
-  // Light: result = light * screen + screen
-  sceGuBlendFunc(GU_ADD, GU_DST_COLOR, GU_FIX, 0, 0x00FFFFFF);
-  sceGuDrawArray(GU_SPRITES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D,
-   2, NULL, grid_vertices);
   // Lines: result = 0 * strip + strip * screen
   sceGuBlendFunc(GU_ADD, GU_FIX, GU_SRC_COLOR, 0, 0);
   sceGuDrawArray(GU_SPRITES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D,
    (s32)(count - 2), NULL, grid_vertices + 2);
+  // Light: result = light * screen + screen. It goes after the lines, because then the
+  // white of the pixels that is lost for being more than white is still in their lines.
+  sceGuBlendFunc(GU_ADD, GU_DST_COLOR, GU_FIX, 0, 0x00FFFFFF);
+  sceGuDrawArray(GU_SPRITES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D,
+   2, NULL, grid_vertices);
   sceGuDisable(GU_BLEND);
   sceGuEnable(GU_TEXTURE_2D);
   sceGuFinish();
