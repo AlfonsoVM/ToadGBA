@@ -1686,76 +1686,113 @@ CPU_ALERT_TYPE write_io_register16(u32 address, u32 value)
       ADDRESS32(io_registers, 0x3C) = value;
       break;
 
+    // All of these can not be written while the sound is off. The bit that starts a channel
+    // is not kept: writing the other byte of the register would start it again.
+
     // Sound 1 control sweep
     case 0x60:
-      gbc_sound_tone_control_sweep(value);
-      ADDRESS16(io_registers, 0x60) = value;
+      if (sound_on != 0)
+      {
+        gbc_sound_tone_control_sweep(value);
+        ADDRESS16(io_registers, 0x60) = value;
+      }
       break;
 
     // Sound 1 control duty/length/envelope
     case 0x62:
-      gbc_sound_tone_control_low(0, value);
-      ADDRESS16(io_registers, 0x62) = value;
+      if (sound_on != 0)
+      {
+        gbc_sound_tone_control_low(0, value);
+        ADDRESS16(io_registers, 0x62) = value;
+      }
       break;
 
     // Sound 1 control frequency
     case 0x64:
-      gbc_sound_tone_control_high(0, value);
-      ADDRESS16(io_registers, 0x64) = value;
+      if (sound_on != 0)
+      {
+        gbc_sound_tone_control_high(0, value);
+        ADDRESS16(io_registers, 0x64) = value & 0x7FFF;
+      }
       break;
 
     // Sound 2 control duty/length/envelope
     case 0x68:
-      gbc_sound_tone_control_low(1, value);
-      ADDRESS16(io_registers, 0x68) = value;
+      if (sound_on != 0)
+      {
+        gbc_sound_tone_control_low(1, value);
+        ADDRESS16(io_registers, 0x68) = value;
+      }
       break;
 
     // Sound 2 control frequency
     case 0x6C:
-      gbc_sound_tone_control_high(1, value);
-      ADDRESS16(io_registers, 0x6C) = value;
+      if (sound_on != 0)
+      {
+        gbc_sound_tone_control_high(1, value);
+        ADDRESS16(io_registers, 0x6C) = value & 0x7FFF;
+      }
       break;
 
     // Sound 3 control wave
     case 0x70:
-      gbc_sound_wave_control(value);
-      ADDRESS16(io_registers, 0x70) = value;
+      if (sound_on != 0)
+      {
+        gbc_sound_wave_control(value);
+        ADDRESS16(io_registers, 0x70) = value;
+      }
       break;
 
     // Sound 3 control length/volume
     case 0x72:
-      gbc_sound_tone_control_low_wave(value);
-      ADDRESS16(io_registers, 0x72) = value;
+      if (sound_on != 0)
+      {
+        gbc_sound_tone_control_low_wave(value);
+        ADDRESS16(io_registers, 0x72) = value;
+      }
       break;
 
     // Sound 3 control frequency
     case 0x74:
-      gbc_sound_tone_control_high_wave(value);
-      ADDRESS16(io_registers, 0x74) = value;
+      if (sound_on != 0)
+      {
+        gbc_sound_tone_control_high_wave(value);
+        ADDRESS16(io_registers, 0x74) = value & 0x7FFF;
+      }
       break;
 
     // Sound 4 control length/envelope
     case 0x78:
-      gbc_sound_tone_control_low(3, value);
-      ADDRESS16(io_registers, 0x78) = value;
+      if (sound_on != 0)
+      {
+        gbc_sound_tone_control_low(3, value);
+        ADDRESS16(io_registers, 0x78) = value;
+      }
       break;
 
     // Sound 4 control frequency
     case 0x7C:
-      gbc_sound_noise_control(value);
-      ADDRESS16(io_registers, 0x7C) = value;
+      if (sound_on != 0)
+      {
+        gbc_sound_noise_control(value);
+        ADDRESS16(io_registers, 0x7C) = value & 0x7FFF;
+      }
       break;
 
     // Sound control L
     case 0x80:
-      sound_control_low(value);
-      ADDRESS16(io_registers, 0x80) = value;
+      if (sound_on != 0)
+      {
+        sound_control_low(value);
+        ADDRESS16(io_registers, 0x80) = value;
+      }
       break;
 
     // Sound control H
     case 0x82:
       sound_control_high(value);
-      ADDRESS16(io_registers, 0x82) = value;
+      // Without the bits that empty the FIFOs, for the same reason
+      ADDRESS16(io_registers, 0x82) = value & 0x770F;
       break;
 
     // Sound control X
