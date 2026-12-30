@@ -15,6 +15,7 @@
     [MSG_MENU_STATES] = "All states",
     [MSG_MENU_LOAD_GAME] = "Change game",
     [MSG_MENU_PICTURE] = "Picture",
+    [MSG_MENU_SUN] = "Sunlight : %d",
     [MSG_MENU_VOLUME] = "Volume : %s",
     [MSG_MENU_SPEED] = "Speed",
     [MSG_MENU_CONTROLS] = "Controls",
@@ -30,6 +31,7 @@
     [MSG_HELP_STATES] = "See the ten slots with their picture\nand their date.",
     [MSG_HELP_LOAD_GAME] = "Choose another game.",
     [MSG_HELP_PICTURE] = "Size, sharpness, grid and colors.",
+    [MSG_HELP_SUN] = "Light for the solar sensor.\nAlso with SELECT + up/down.",
     [MSG_HELP_VOLUME] = "Sound of the game. The PSP buttons\nwork too.",
     [MSG_HELP_SPEED] = "Frameskip, CPU clock and FPS counter.",
     [MSG_HELP_CONTROLS] = "Buttons and analog stick.",
@@ -129,7 +131,7 @@
       "speed. Smart and Auto skip only if it\n"
       "is needed.",
     [MSG_HELP_FRAMESKIP_VALUE] = "Images in a row that can be skipped.",
-    [MSG_HELP_CLOCK] = "333 MHz is the fastest. Less uses less\nbattery.",
+    [MSG_HELP_CLOCK] = "333 MHz is the fastest. Auto lowers it when\nthe game does not need it, to save battery.",
     [MSG_HELP_FPS] = "Images per second, over the game.",
     [MSG_HELP_COMPATIBILITY] = 
       "For a game that fails. It is slower,\n"
@@ -274,6 +276,9 @@
     [MSG_LOADING_ROM] = "Loading...",
     [MSG_SEARCHING_BACKUP_ID] = "Looking for the kind of save",
     [MSG_GBA_SLEEP_MODE] = "Sleep mode",
+    [MSG_NOTICE_GYRO] = "In this game the analog stick turns the console",
+    [MSG_NOTICE_SOLAR] = "SELECT + up/down: more or less sun",
+    [MSG_NOTICE_SUN] = "Sun %d/%d",
     [MSG_ERR_LOAD_GAMEPACK] = "Could not load the game file.",
     [MSG_ERR_OPEN_GAMEPACK] = "Could not open the game file.",
     [MSG_ERR_START_CALLBACK_THREAD] = "Could not start the callback thread.",

@@ -122,6 +122,18 @@ u32 enable_tilt_sensor = 0;
 u32 tilt_sensorX = 0x800;
 u32 tilt_sensorY = 0x800;
 
+u32 gpio_sensor = GPIO_SENSOR_NONE;
+u32 gyro_sensor = 0x700;
+// In the dark: the game asks for it the first time, to adjust the sensor
+u32 solar_sensor_level = 0;
+
+#define GYRO_DEAD_ZONE 24
+#define GYRO_STICK_MAX (127 - GYRO_DEAD_ZONE)
+
+// Each unit of the sensor is 0.88 degrees per second in WarioWare Twisted. With the usual
+// sensitivity, 4, the stick turns at most 240 degrees per second.
+#define GYRO_RANGE     55
+
 static void trigger_key(u32 key);
 
 
@@ -291,7 +303,24 @@ u32 update_input(void)
 
   buttons = ctrl_data.Buttons & 0x0003FFFF;
 
-  if ((option_enable_analog != 0) && ((ctrl_data.Buttons & PSP_CTRL_HOLD) == 0))
+  // The analog stick is the speed of the turn. There is no other way to play with it, so it
+  // does not depend on the option that turns the stick on
+  if (gpio_sensor == GPIO_SENSOR_GYRO)
+  {
+    s32 turn = (s32)ctrl_data.Lx - 128;
+
+    if (((ctrl_data.Buttons & PSP_CTRL_HOLD) != 0) || ((turn > -GYRO_DEAD_ZONE) && (turn < GYRO_DEAD_ZONE)))
+      turn = 0;
+    else
+      turn = (turn > 0) ? (turn - GYRO_DEAD_ZONE) : (turn + GYRO_DEAD_ZONE);
+
+    // Half of the way is a quarter of the speed, so the slow turns are easy to do
+    turn = (turn * ((turn < 0) ? -turn : turn)) / GYRO_STICK_MAX;
+    turn = (turn * GYRO_RANGE * (s32)(option_analog_sensitivity + 1)) / GYRO_STICK_MAX;
+
+    gyro_sensor = 0x700 + turn;
+  }
+  else if ((option_enable_analog != 0) && ((ctrl_data.Buttons & PSP_CTRL_HOLD) == 0))
   {
     if (enable_tilt_sensor != 0)
     {
@@ -348,6 +377,25 @@ u32 update_input(void)
       fast_forward_speed = 0;  // Start at 2x
     }
     return 0;
+  }
+
+  // SELECT + up or down: more or less sun
+  if ((gpio_sensor == GPIO_SENSOR_SOLAR) && ((buttons & PSP_CTRL_SELECT) != 0))
+  {
+    if (((non_repeat_buttons & PSP_CTRL_UP) != 0) && (solar_sensor_level < (SOLAR_LEVELS - 1)))
+      solar_sensor_level++;
+
+    if (((non_repeat_buttons & PSP_CTRL_DOWN) != 0) && (solar_sensor_level > 0))
+      solar_sensor_level--;
+
+    if ((buttons & (PSP_CTRL_UP | PSP_CTRL_DOWN)) != 0)
+    {
+      char text[40];
+
+      snprintf(text, sizeof(text), MSG[MSG_NOTICE_SUN], (int)solar_sensor_level, SOLAR_LEVELS - 1);
+      show_game_notice(text, 90);
+      return 0;
+    }
   }
 
   // Check for SELECT + Square combination to toggle FPS display
