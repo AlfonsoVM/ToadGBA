@@ -36,7 +36,7 @@ PSP_HEAP_SIZE_KB(-800);
 
 u32 option_screen_scale = SCALED_X15_GU;
 u32 option_screen_mag = 170;
-u32 option_screen_filter = FILTER_BILINEAR;
+u32 option_screen_filter = FILTER_SHARP_BILINEAR;
 u32 option_sound_volume = 10;
 u32 option_stack_optimize = 1;
 u32 option_compatibility_mode = 0;

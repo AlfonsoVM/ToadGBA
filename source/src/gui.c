@@ -1177,7 +1177,7 @@ typedef struct
 static const PicturePreset picture_preset[] =
 {
   { 0, 0, 0, 0, 0 },
-  { FILTER_SHARP_BILINEAR, 0, 2, COLOR_PROFILE_BALANCED, 100 },
+  { FILTER_SHARP_BILINEAR, 0, 2, COLOR_PROFILE_OFF, 100 },
   { FILTER_SHARP_BILINEAR, 2, 2, COLOR_PROFILE_GBA, 116 },
   { FILTER_SHARP_BILINEAR, 1, 2, COLOR_PROFILE_SP, 108 },
   { FILTER_SHARP_BILINEAR, 1, 2, COLOR_PROFILE_MICRO, 110 },
@@ -1263,7 +1263,7 @@ static void restore_defaults(void)
 {
   option_screen_scale        = SCALED_X15_GU;
   option_screen_mag          = 170;
-  option_screen_filter       = FILTER_BILINEAR;
+  option_screen_filter       = FILTER_SHARP_BILINEAR;
   psp_fps_debug              = 0;
   option_frameskip_type      = FRAMESKIP_AUTO;
   option_frameskip_value     = 3;
@@ -2570,7 +2570,8 @@ s32 load_game_config_file(void)
 -----------------------------------------------------------------------------*/
 
 #define PICTURE_CONFIG_FILENAME "picture.cfg"
-#define PICTURE_CONFIG_ID       0x31434754  // TGC1
+#define PICTURE_CONFIG_ID       0x32434754  // TGC2
+#define PICTURE_CONFIG_ID_B19   0x31434754  // TGC1
 #define PICTURE_CONFIG_NUM      16
 
 static s32 save_picture_config_file(void)
@@ -2611,7 +2612,11 @@ void load_picture_config_file(void)
     FILE_READ(file, options, sizeof(options));
     FILE_CLOSE(file);
 
-    if (options[0] == PICTURE_CONFIG_ID)
+    // In v1.1-b19 Balanced was the default, and it was saved without anybody choosing it
+    if ((options[0] == PICTURE_CONFIG_ID_B19) && (options[1] == COLOR_PROFILE_BALANCED))
+      options[1] = COLOR_PROFILE_OFF;
+
+    if ((options[0] == PICTURE_CONFIG_ID) || (options[0] == PICTURE_CONFIG_ID_B19))
     {
       option_color_profile = options[1];
       option_brightness    = options[2];
@@ -2703,7 +2708,7 @@ s32 load_config_file(void)
 
   option_screen_scale = SCALED_X15_GU;
   option_screen_mag = 170;
-  option_screen_filter = FILTER_BILINEAR;
+  option_screen_filter = FILTER_SHARP_BILINEAR;
   psp_fps_debug = 0;
   option_sound_volume = 10;
   option_stack_optimize = 1;
