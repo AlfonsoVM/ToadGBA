@@ -172,9 +172,6 @@ u32 layer_count;
 u8* tile_base_cache[4] = {NULL, NULL, NULL, NULL};
 u16 tile_base_bg_control[4] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
 
-// Fast path tile rendering for common cases
-u32 fast_path_enabled = 0;  // DISABLED - may contribute to blending issues
-
 
 const u8 ALIGN_DATA active_layers[8] =
 {

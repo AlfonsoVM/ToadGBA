@@ -34,7 +34,7 @@
     [MSG_HELP_SUN] = "Light for the solar sensor.\nAlso with SELECT + up/down.",
     [MSG_HELP_VOLUME] = "Sound of the game. The PSP buttons\nwork too.",
     [MSG_HELP_SPEED] = "Frameskip, CPU clock and FPS counter.",
-    [MSG_HELP_CONTROLS] = "Buttons and analog stick.",
+    [MSG_HELP_CONTROLS] = "Buttons, shortcuts and analog stick.",
     [MSG_HELP_SAVING] = "What is saved on its own.",
     [MSG_HELP_CHEATS] = "Turn cheats on and off.",
     [MSG_HELP_OVERLAY] = "An image around the game.",
@@ -153,15 +153,28 @@
     [MSG_SPEED_FPS] = "Show FPS : %s",
     [MSG_SPEED_COMPATIBILITY] = "Exact timing : %s",
     [MSG_SPEED_STACK] = "Fast stack : %s",
-    [MSG_HELP_FRAMESKIP] = 
-      "Images that are not drawn, to keep the\n"
-      "speed. Smart and Auto skip only if it\n"
-      "is needed.",
+    [MSG_HELP_FRAMESKIP] =
+      "Skips images only if the game is slow,\n"
+      "when it is already late.",
+    [MSG_HELP_FRAMESKIP_MANUAL] =
+      "Always skips the images of the option\n"
+      "below, even if it is not needed.",
+    [MSG_HELP_FRAMESKIP_OFF] =
+      "Draws all the images. A heavy game\n"
+      "will go slower.",
+    [MSG_HELP_FRAMESKIP_SMART] =
+      "Recommended. Skips images only if the\n"
+      "game is slow, just before it is late,\n"
+      "so it looks smoother than Auto.",
     [MSG_HELP_FRAMESKIP_VALUE] = "Images in a row that can be skipped.",
-    [MSG_HELP_CLOCK] = 
-      "333 MHz is the fastest. Auto lowers it\n"
-      "when the game does not need it, to\n"
-      "save battery.",
+    [MSG_HELP_CLOCK] =
+      "Always the same speed. 333 MHz is the\n"
+      "fastest, and the one that uses more\n"
+      "battery.",
+    [MSG_HELP_CLOCK_AUTO] =
+      "Recommended. Slows the PSP down when\n"
+      "the game does not need all its speed,\n"
+      "to use less battery.",
     [MSG_HELP_FPS] = "Images per second, over the game.",
     [MSG_HELP_COMPATIBILITY] = 
       "For a game that fails. It is slower,\n"
@@ -174,9 +187,26 @@
     [MSG_FRAMESKIP_SMART] = "Smart",
     [MSG_CONTROLS_BUTTONS] = "Buttons",
     [MSG_CONTROLS_ANALOG] = "Analog stick",
+    [MSG_CONTROLS_SHORTCUTS] = "Shortcuts",
     [MSG_CONTROLS_CONFIRM] = "Confirm in the menu : %s",
     [MSG_HELP_BUTTONS] = "What each button of the PSP does.",
     [MSG_HELP_ANALOG] = "What the stick does, and how far it\nhas to move.",
+    [MSG_HELP_SHORTCUTS] =
+      "What you can do in the game with\n"
+      "SELECT and " KEY_TRIANGLE " or " KEY_SQUARE ".",
+    [MSG_SHORTCUTS_USE] = "Use the shortcuts : %s",
+    [MSG_SHORTCUTS_TRIANGLE] = "SELECT + " KEY_TRIANGLE " : %s",
+    [MSG_SHORTCUTS_SQUARE] = "SELECT + " KEY_SQUARE " : %s",
+    [MSG_HELP_SHORTCUTS_USE] =
+      "Choose No if they get in the way of a\n"
+      "game. In Boktai, SELECT + up/down for\n"
+      "the sun is one of them.",
+    [MSG_HELP_SHORTCUT] =
+      "Hold SELECT and press the button while\n"
+      "you play.",
+    [MSG_HELP_SHORTCUT_FAST] =
+      "Hold SELECT and press the button while\n"
+      "you play: 2x, 3x and normal speed.",
     [MSG_HELP_CONFIRM] = "The other button goes back.",
     [MSG_HELP_ASSIGN] = "What this button does in the game.",
     [MSG_PAD_UP] = "Up : %s",

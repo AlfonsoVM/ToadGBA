@@ -300,6 +300,68 @@ GUI_ACTION_TYPE get_gui_input_fs_hold(u32 button_id)
   return new_button;
 }
 
+// What SELECT and another button do
+u32 option_shortcuts = 1;
+u32 option_shortcut_triangle = SHORTCUT_FAST_FORWARD;
+u32 option_shortcut_square = SHORTCUT_FPS;
+
+static const u8 shortcut_action[SHORTCUTS] =
+{
+  BUTTON_ID_FASTFORWARD, BUTTON_ID_FPS, BUTTON_ID_LOADSTATE, BUTTON_ID_SAVESTATE, BUTTON_ID_MENU, BUTTON_ID_NONE
+};
+
+static u32 shortcut_buttons = 0;
+
+// 2x, 3x and normal again
+
+static void change_fast_forward(void)
+{
+  if (synchronize_flag != 0)
+  {
+    synchronize_flag = 0;
+    fast_forward_speed = 0;
+  }
+  else if (fast_forward_speed == 0)
+  {
+    fast_forward_speed = 1;
+  }
+  else
+  {
+    synchronize_flag = 1;
+    fast_forward_speed = 0;
+  }
+}
+
+// The buttons that are for the emulator and not for the game. Returns 1 if the game is not
+// where it was.
+
+static u32 run_emulator_action(u32 button_id)
+{
+  switch (button_id)
+  {
+    case BUTTON_ID_MENU:
+      return menu();
+
+    case BUTTON_ID_LOADSTATE:
+      action_loadstate();
+      return 1;
+
+    case BUTTON_ID_SAVESTATE:
+      action_savestate();
+      break;
+
+    case BUTTON_ID_FASTFORWARD:
+      change_fast_forward();
+      break;
+
+    case BUTTON_ID_FPS:
+      psp_fps_debug ^= 1;
+      break;
+  }
+
+  return 0;
+}
+
 u32 update_input(void)
 {
   SceCtrlData ctrl_data = { 0, };
@@ -378,34 +440,8 @@ u32 update_input(void)
   non_repeat_buttons = (last_buttons ^ buttons) & buttons;
   last_buttons = buttons;
 
-  // Check for SELECT + R combination to toggle fast forward speed
-  if ((buttons & PSP_CTRL_SELECT) && (non_repeat_buttons & PSP_CTRL_RTRIGGER))
-  {
-    if (synchronize_flag == 0)  // Fast forward is active
-    {
-      if (fast_forward_speed == 1)  // Currently at 3x
-      {
-        // Go back to 1x (disable fast forward)
-        synchronize_flag = 1;
-        fast_forward_speed = 0;
-      }
-      else
-      {
-        // Go from 2x to 3x
-        fast_forward_speed = 1;
-      }
-    }
-    else
-    {
-      // Enable fast forward at 2x speed
-      synchronize_flag = 0;
-      fast_forward_speed = 0;  // Start at 2x
-    }
-    return 0;
-  }
-
   // SELECT + up or down: more or less sun
-  if ((gpio_sensor == GPIO_SENSOR_SOLAR) && ((buttons & PSP_CTRL_SELECT) != 0))
+  if ((gpio_sensor == GPIO_SENSOR_SOLAR) && (option_shortcuts != 0) && ((buttons & PSP_CTRL_SELECT) != 0))
   {
     if (((non_repeat_buttons & PSP_CTRL_UP) != 0) && (solar_sensor_level < (SOLAR_LEVELS - 1)))
       solar_sensor_level++;
@@ -423,20 +459,23 @@ u32 update_input(void)
     }
   }
 
-  // Check for SELECT + Square combination to toggle FPS display
-  if ((buttons & PSP_CTRL_SELECT) && (non_repeat_buttons & PSP_CTRL_SQUARE))
+  // The shortcuts with SELECT. The GBA does not have these two buttons, so no game uses them.
+  if ((option_shortcuts != 0) && ((buttons & PSP_CTRL_SELECT) != 0))
   {
-    psp_fps_debug ^= 1;
-    return 0;
+    const u32 button = ((non_repeat_buttons & PSP_CTRL_TRIANGLE) != 0) ? PSP_CTRL_TRIANGLE : (non_repeat_buttons & PSP_CTRL_SQUARE);
+    const u32 action = shortcut_action[(button == PSP_CTRL_TRIANGLE) ? option_shortcut_triangle : option_shortcut_square];
+
+    if ((button != 0) && (action != BUTTON_ID_NONE))
+    {
+      shortcut_buttons |= button;
+      return run_emulator_action(action);
+    }
   }
 
-  // Check for SELECT + Triangle combination to toggle fast path
-  if ((buttons & PSP_CTRL_SELECT) && (non_repeat_buttons & PSP_CTRL_TRIANGLE))
-  {
-    fast_path_enabled ^= 1;
-    return 0;
-  }
-
+  // Until it is released, the button of a shortcut does nothing in the game
+  shortcut_buttons &= buttons;
+  buttons &= ~shortcut_buttons;
+  non_repeat_buttons &= ~shortcut_buttons;
 
   if ((enable_home_menu != 0) && ((non_repeat_buttons & PSP_CTRL_HOME) != 0))
   {
@@ -478,46 +517,11 @@ u32 update_input(void)
   {
     if ((non_repeat_buttons & button_psp_mask_to_config[i]) != 0)
     {
-      switch (gamepad_config_map[i])
-      {
-        case BUTTON_ID_MENU:
-          return menu();
+      button_id = gamepad_config_map[i];
 
-        case BUTTON_ID_LOADSTATE:
-          action_loadstate();
-          return 1;
-
-        case BUTTON_ID_SAVESTATE:
-          action_savestate();
-          return 0;
-
-        case BUTTON_ID_FASTFORWARD:
-          if (synchronize_flag == 0)  // Fast forward is active
-          {
-            if (fast_forward_speed == 1)  // Currently at 3x
-            {
-              // Go back to 1x (disable fast forward)
-              synchronize_flag = 1;
-              fast_forward_speed = 0;
-            }
-            else
-            {
-              // Go from 2x to 3x
-              fast_forward_speed = 1;
-            }
-          }
-          else
-          {
-            // Enable fast forward at 2x speed
-            synchronize_flag = 0;
-            fast_forward_speed = 0;  // Start at 2x
-          }
-          return 0;
-
-        case BUTTON_ID_FPS:
-          psp_fps_debug ^= 1;
-          return 0;
-      }
+      if ((button_id == BUTTON_ID_MENU) || (button_id == BUTTON_ID_LOADSTATE) || (button_id == BUTTON_ID_SAVESTATE) ||
+          (button_id == BUTTON_ID_FASTFORWARD) || (button_id == BUTTON_ID_FPS))
+        return run_emulator_action(button_id);
     }
 
     if ((buttons & button_psp_mask_to_config[i]) != 0)

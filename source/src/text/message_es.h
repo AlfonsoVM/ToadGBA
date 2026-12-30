@@ -34,7 +34,7 @@
     [MSG_HELP_SUN] = "Luz para el sensor solar.\nTambién con SELECT + arriba/abajo.",
     [MSG_HELP_VOLUME] = "Sonido del juego. También sirven los\nbotones de la PSP.",
     [MSG_HELP_SPEED] = "Salto de imágenes, reloj de la CPU y\ncontador de FPS.",
-    [MSG_HELP_CONTROLS] = "Botones y joystick.",
+    [MSG_HELP_CONTROLS] = "Botones, atajos y joystick.",
     [MSG_HELP_SAVING] = "Lo que se guarda solo.",
     [MSG_HELP_CHEATS] = "Activar y desactivar trucos.",
     [MSG_HELP_OVERLAY] = "Una imagen alrededor del juego.",
@@ -153,15 +153,28 @@
     [MSG_SPEED_FPS] = "Ver los FPS : %s",
     [MSG_SPEED_COMPATIBILITY] = "Tiempos exactos : %s",
     [MSG_SPEED_STACK] = "Pila rápida : %s",
-    [MSG_HELP_FRAMESKIP] = 
-      "Imágenes que no se dibujan, para no\n"
-      "perder velocidad. Smart y Auto saltan\n"
-      "solo si hace falta.",
+    [MSG_HELP_FRAMESKIP] =
+      "Salta imágenes solo si el juego va\n"
+      "lento, cuando el retraso ya ha pasado.",
+    [MSG_HELP_FRAMESKIP_MANUAL] =
+      "Salta siempre las que diga la opción\n"
+      "de debajo, aunque no haga falta.",
+    [MSG_HELP_FRAMESKIP_OFF] =
+      "Dibuja todas las imágenes. Un juego\n"
+      "pesado irá más lento.",
+    [MSG_HELP_FRAMESKIP_SMART] =
+      "Recomendado. Salta imágenes solo si el\n"
+      "juego va lento, justo antes de que se\n"
+      "note. Se ve más regular que Auto.",
     [MSG_HELP_FRAMESKIP_VALUE] = "Imágenes seguidas que se pueden\nsaltar.",
     [MSG_HELP_CLOCK] =
-      "333 MHz es lo más rápido. Auto lo baja\n"
-      "cuando al juego le sobra, para gastar\n"
-      "menos batería.",
+      "Siempre la misma velocidad. 333 MHz es\n"
+      "la más rápida y la que más batería\n"
+      "gasta.",
+    [MSG_HELP_CLOCK_AUTO] =
+      "Recomendado. Baja la velocidad de la\n"
+      "PSP cuando al juego le sobra, para\n"
+      "gastar menos batería.",
     [MSG_HELP_FPS] = "Imágenes por segundo, sobre el juego.",
     [MSG_HELP_COMPATIBILITY] = 
       "Para un juego que falle. Es más lento,\n"
@@ -174,9 +187,26 @@
     [MSG_FRAMESKIP_SMART] = "Smart",
     [MSG_CONTROLS_BUTTONS] = "Botones",
     [MSG_CONTROLS_ANALOG] = "Joystick",
+    [MSG_CONTROLS_SHORTCUTS] = "Atajos",
     [MSG_CONTROLS_CONFIRM] = "Aceptar en el menú : %s",
     [MSG_HELP_BUTTONS] = "Lo que hace cada botón de la PSP.",
     [MSG_HELP_ANALOG] = "Lo que hace el joystick, y cuánto hay\nque moverlo.",
+    [MSG_HELP_SHORTCUTS] =
+      "Lo que puedes hacer en el juego con\n"
+      "SELECT y " KEY_TRIANGLE " o " KEY_SQUARE ".",
+    [MSG_SHORTCUTS_USE] = "Usar los atajos : %s",
+    [MSG_SHORTCUTS_TRIANGLE] = "SELECT + " KEY_TRIANGLE " : %s",
+    [MSG_SHORTCUTS_SQUARE] = "SELECT + " KEY_SQUARE " : %s",
+    [MSG_HELP_SHORTCUTS_USE] =
+      "Pon No si molestan en un juego. En\n"
+      "Boktai, SELECT + arriba/abajo para el\n"
+      "sol es uno de ellos.",
+    [MSG_HELP_SHORTCUT] =
+      "Mantén SELECT y pulsa el botón\n"
+      "mientras juegas.",
+    [MSG_HELP_SHORTCUT_FAST] =
+      "Mantén SELECT y pulsa el botón al\n"
+      "jugar: velocidad 2x, 3x y normal.",
     [MSG_HELP_CONFIRM] = "El otro botón vuelve atrás.",
     [MSG_HELP_ASSIGN] = "Lo que hace este botón en el juego.",
     [MSG_PAD_UP] = "Arriba : %s",
