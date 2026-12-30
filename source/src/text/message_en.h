@@ -34,7 +34,7 @@
     [MSG_HELP_SUN] = "Light for the solar sensor.\nAlso with SELECT + up/down.",
     [MSG_HELP_VOLUME] = "Sound of the game. The PSP buttons\nwork too.",
     [MSG_HELP_SPEED] = "Frameskip, CPU clock and FPS counter.",
-    [MSG_HELP_CONTROLS] = "Buttons and analog stick.",
+    [MSG_HELP_CONTROLS] = "Buttons, shortcuts and analog stick.",
     [MSG_HELP_SAVING] = "What is saved on its own.",
     [MSG_HELP_CHEATS] = "Turn cheats on and off.",
     [MSG_HELP_OVERLAY] = "An image around the game.",
@@ -174,9 +174,26 @@
     [MSG_FRAMESKIP_SMART] = "Smart",
     [MSG_CONTROLS_BUTTONS] = "Buttons",
     [MSG_CONTROLS_ANALOG] = "Analog stick",
+    [MSG_CONTROLS_SHORTCUTS] = "Shortcuts",
     [MSG_CONTROLS_CONFIRM] = "Confirm in the menu : %s",
     [MSG_HELP_BUTTONS] = "What each button of the PSP does.",
     [MSG_HELP_ANALOG] = "What the stick does, and how far it\nhas to move.",
+    [MSG_HELP_SHORTCUTS] =
+      "Things that you can do in the game with\n"
+      "SELECT and " KEY_TRIANGLE " or " KEY_SQUARE ".",
+    [MSG_SHORTCUTS_USE] = "Use the shortcuts : %s",
+    [MSG_SHORTCUTS_TRIANGLE] = "SELECT + " KEY_TRIANGLE " : %s",
+    [MSG_SHORTCUTS_SQUARE] = "SELECT + " KEY_SQUARE " : %s",
+    [MSG_HELP_SHORTCUTS_USE] =
+      "Choose No if they get in the way of a\n"
+      "game. In Boktai, SELECT + up/down for\n"
+      "the sun is one of them.",
+    [MSG_HELP_SHORTCUT] =
+      "Hold SELECT and press the button while\n"
+      "you play.",
+    [MSG_HELP_SHORTCUT_FAST] =
+      "Hold SELECT and press the button while\n"
+      "you play: 2x, 3x and normal speed.",
     [MSG_HELP_CONFIRM] = "The other button goes back.",
     [MSG_HELP_ASSIGN] = "What this button does in the game.",
     [MSG_PAD_UP] = "Up : %s",

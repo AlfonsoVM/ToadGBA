@@ -76,6 +76,22 @@ typedef enum
 } GUI_ACTION_TYPE;
 
 
+// The order is the one of the menu
+typedef enum
+{
+  SHORTCUT_FAST_FORWARD,
+  SHORTCUT_FPS,
+  SHORTCUT_LOAD_STATE,
+  SHORTCUT_SAVE_STATE,
+  SHORTCUT_MENU,
+  SHORTCUT_NONE,
+  SHORTCUTS
+} SHORTCUT;
+
+extern u32 option_shortcuts;
+extern u32 option_shortcut_triangle;
+extern u32 option_shortcut_square;
+
 extern u32 gamepad_config_map[16];
 
 extern u32 enable_tilt_sensor;

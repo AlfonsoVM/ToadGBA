@@ -111,7 +111,6 @@ void draw_screen_with_options(const u16 *screen, u16 *preview);
 
 extern int overlay_needs_update;
 extern int overlay_loaded;
-extern u32 fast_path_enabled;
 
 extern s32 affine_reference_x[2];
 extern s32 affine_reference_y[2];

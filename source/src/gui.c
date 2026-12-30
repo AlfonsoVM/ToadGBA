@@ -1395,6 +1395,7 @@ static MenuOptionType speed_options[MENU_OPTIONS_MAX];
 static MenuOptionType controls_options[MENU_OPTIONS_MAX];
 static MenuOptionType buttons_options[MENU_OPTIONS_MAX];
 static MenuOptionType analog_options[MENU_OPTIONS_MAX];
+static MenuOptionType shortcuts_options[MENU_OPTIONS_MAX];
 static MenuOptionType saving_options[MENU_OPTIONS_MAX];
 static MenuOptionType states_options[MENU_OPTIONS_MAX];
 static MenuOptionType cheats_options[MENU_OPTIONS_MAX];
@@ -1409,6 +1410,7 @@ static MenuType speed_menu    = { speed_options, 0 };
 static MenuType controls_menu = { controls_options, 0 };
 static MenuType buttons_menu  = { buttons_options, 0 };
 static MenuType analog_menu   = { analog_options, 0 };
+static MenuType shortcuts_menu = { shortcuts_options, 0 };
 static MenuType saving_menu   = { saving_options, 0 };
 static MenuType states_menu   = { states_options, 0 };
 static MenuType cheats_menu   = { cheats_options, 0 };
@@ -1770,6 +1772,9 @@ static void restore_defaults(void)
   option_frame_blend         = 2;
   option_grid                = GRID_DEFAULT;
   option_button_mapping      = 0;
+  option_shortcuts           = 1;
+  option_shortcut_triangle   = SHORTCUT_FAST_FORWARD;
+  option_shortcut_square     = SHORTCUT_FPS;
   option_resume_on_boot      = 0;
   option_auto_save_state     = 0;
 
@@ -1833,7 +1838,7 @@ static void build_menus(void)
 {
   static const char *yes_no[2], *on_off[2], *scope[2], *frame_blend[3], *grid[4], *filter[4], *color[COLOR_PROFILE_COUNT];
   static const char *size[PICTURE_SIZES], *preset[PICTURE_PRESETS], *frameskip[4], *backup[2], *language[2];
-  static const char *button[20];
+  static const char *button[20], *shortcut[SHORTCUTS];
   static const char *backlight[BACKLIGHT_MAX + 1] = { NULL, "1", "2", "3", "4", "5", "6", "7", "8", "9", "10" };
   static const char *confirm_button[] = { KEY_CIRCLE, KEY_CROSS };
   static const char *clock_speed[] = { "222 MHz", "266 MHz", "300 MHz", "333 MHz", "Auto" };
@@ -1858,6 +1863,13 @@ static void build_menus(void)
   SET_NAMES(backup, MSG_BACKUP_EXIT)
   SET_NAMES(language, MSG_LANGUAGE_SPANISH)
   SET_NAMES(button, MSG_BUTTON_UP)
+
+  shortcut[SHORTCUT_FAST_FORWARD] = MSG[MSG_BUTTON_FAST_FORWARD];
+  shortcut[SHORTCUT_FPS]          = MSG[MSG_BUTTON_FPS];
+  shortcut[SHORTCUT_LOAD_STATE]   = MSG[MSG_BUTTON_LOAD_STATE];
+  shortcut[SHORTCUT_SAVE_STATE]   = MSG[MSG_BUTTON_SAVE_STATE];
+  shortcut[SHORTCUT_MENU]         = MSG[MSG_BUTTON_MENU];
+  shortcut[SHORTCUT_NONE]         = MSG[MSG_BUTTON_NONE];
 
   backlight[0] = MSG[MSG_BACKLIGHT_SYSTEM];
 
@@ -1930,8 +1942,16 @@ static void build_menus(void)
 
   SET_MENU(controls,
     SUBMENU(MSG_CONTROLS_BUTTONS, MSG_HELP_BUTTONS, buttons_menu),
+    SUBMENU(MSG_CONTROLS_SHORTCUTS, MSG_HELP_SHORTCUTS, shortcuts_menu),
     SUBMENU(MSG_CONTROLS_ANALOG, MSG_HELP_ANALOG, analog_menu),
     CHOICE(MSG_CONTROLS_CONFIRM, MSG_HELP_CONFIRM, &option_button_mapping, confirm_button, NULL))
+
+  SET_MENU(shortcuts,
+    CHOICE(MSG_SHORTCUTS_USE, MSG_HELP_SHORTCUTS_USE, &option_shortcuts, yes_no, NULL),
+    CHOICE(MSG_SHORTCUTS_TRIANGLE, MSG_HELP_SHORTCUT, &option_shortcut_triangle, shortcut, NULL),
+    CHOICE(MSG_SHORTCUTS_SQUARE, MSG_HELP_SHORTCUT, &option_shortcut_square, shortcut, NULL))
+
+  shortcuts_options[1].new_group = 1;
 
   buttons_menu.num_options = 12;
   analog_menu.num_options = 6;
@@ -2463,6 +2483,9 @@ static const char *get_option_help(const MenuOptionType *option)
 {
   if ((option->help == MSG_HELP_SCOPE) || (option->help == MSG_HELP_SIZE) || (option->help == MSG_HELP_BLEND))
     return MSG[option->help + *(option->value)];
+
+  if ((option->help == MSG_HELP_SHORTCUT) && (*(option->value) == SHORTCUT_FAST_FORWARD))
+    return MSG[MSG_HELP_SHORTCUT_FAST];
 
   return MSG[option->help];
 }
@@ -3127,7 +3150,9 @@ static s32 save_picture_config_file(void)
   u32 options[PICTURE_CONFIG_NUM] =
   {
     PICTURE_CONFIG_ID, option_color_profile, option_brightness, option_contrast, option_saturation,
-    (u32)option_temperature, option_color_r, option_color_g, option_color_b, option_backlight
+    (u32)option_temperature, option_color_r, option_color_g, option_color_b, option_backlight,
+    // These are not of the picture. 0 is what the old versions saved.
+    (option_shortcuts == 0), option_shortcut_triangle + 1, option_shortcut_square + 1
   };
   char path[MAX_PATH];
   SceUID file;
@@ -3175,6 +3200,13 @@ void load_picture_config_file(void)
       option_color_g       = options[7];
       option_color_b       = options[8];
       option_backlight     = (options[9] <= BACKLIGHT_MAX) ? options[9] : BACKLIGHT_SYSTEM;
+      option_shortcuts     = (options[10] == 0);
+
+      if ((options[11] != 0) && (options[11] <= SHORTCUTS))
+        option_shortcut_triangle = options[11] - 1;
+
+      if ((options[12] != 0) && (options[12] <= SHORTCUTS))
+        option_shortcut_square = options[12] - 1;
     }
   }
 

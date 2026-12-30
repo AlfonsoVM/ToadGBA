@@ -34,7 +34,7 @@
     [MSG_HELP_SUN] = "Luz para el sensor solar.\nTambién con SELECT + arriba/abajo.",
     [MSG_HELP_VOLUME] = "Sonido del juego. También sirven los\nbotones de la PSP.",
     [MSG_HELP_SPEED] = "Salto de imágenes, reloj de la CPU y\ncontador de FPS.",
-    [MSG_HELP_CONTROLS] = "Botones y joystick.",
+    [MSG_HELP_CONTROLS] = "Botones, atajos y joystick.",
     [MSG_HELP_SAVING] = "Lo que se guarda solo.",
     [MSG_HELP_CHEATS] = "Activar y desactivar trucos.",
     [MSG_HELP_OVERLAY] = "Una imagen alrededor del juego.",
@@ -174,9 +174,26 @@
     [MSG_FRAMESKIP_SMART] = "Smart",
     [MSG_CONTROLS_BUTTONS] = "Botones",
     [MSG_CONTROLS_ANALOG] = "Joystick",
+    [MSG_CONTROLS_SHORTCUTS] = "Atajos",
     [MSG_CONTROLS_CONFIRM] = "Aceptar en el menú : %s",
     [MSG_HELP_BUTTONS] = "Lo que hace cada botón de la PSP.",
     [MSG_HELP_ANALOG] = "Lo que hace el joystick, y cuánto hay\nque moverlo.",
+    [MSG_HELP_SHORTCUTS] =
+      "Lo que puedes hacer en el juego con\n"
+      "SELECT y " KEY_TRIANGLE " o " KEY_SQUARE ".",
+    [MSG_SHORTCUTS_USE] = "Usar los atajos : %s",
+    [MSG_SHORTCUTS_TRIANGLE] = "SELECT + " KEY_TRIANGLE " : %s",
+    [MSG_SHORTCUTS_SQUARE] = "SELECT + " KEY_SQUARE " : %s",
+    [MSG_HELP_SHORTCUTS_USE] =
+      "Pon No si molestan en un juego. En\n"
+      "Boktai, SELECT + arriba/abajo para el\n"
+      "sol es uno de ellos.",
+    [MSG_HELP_SHORTCUT] =
+      "Mantén SELECT y pulsa el botón\n"
+      "mientras juegas.",
+    [MSG_HELP_SHORTCUT_FAST] =
+      "Mantén SELECT y pulsa el botón mientras\n"
+      "juegas: velocidad 2x, 3x y normal.",
     [MSG_HELP_CONFIRM] = "El otro botón vuelve atrás.",
     [MSG_HELP_ASSIGN] = "Lo que hace este botón en el juego.",
     [MSG_PAD_UP] = "Arriba : %s",

@@ -3931,7 +3931,7 @@ s32 load_gamepak(char *name)
     // Nobody would guess the controls of these games
     if (gpio_sensor == GPIO_SENSOR_GYRO)
       show_game_notice(MSG[MSG_NOTICE_GYRO], 480);
-    else if (gpio_sensor == GPIO_SENSOR_SOLAR)
+    else if ((gpio_sensor == GPIO_SENSOR_SOLAR) && (option_shortcuts != 0))
       show_game_notice(MSG[MSG_NOTICE_SOLAR], 480);
     else
       show_game_notice("", 0);

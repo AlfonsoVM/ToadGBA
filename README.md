@@ -124,12 +124,13 @@ The following features were already present in FrogGBA and are included unchange
 
 ### Quality of life
 - Recent Games menu (last 10 played titles).
-- Fast-forward (SELECT + R, 2×/3× speed).
+- Fast-forward (SELECT + Triangle, 2×/3× speed).
 - Turbo buttons (Triangle and Square).
 - ROM validation before load.
 - Clean exit (no BSOD on emulator quit).
 - Save/load state with auto menu close and file validation.
 - FPS display toggle (SELECT + Square).
+- The SELECT shortcuts can be changed or turned off in Controls > Shortcuts.
 
 ---
 
