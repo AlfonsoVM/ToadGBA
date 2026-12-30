@@ -136,6 +136,20 @@ u32 solar_sensor_level = 0;
 
 static void trigger_key(u32 key);
 
+// For the PSP only the buttons are activity, so playing with the stick alone would make
+// the screen go dark
+#define STICK_ACTIVE 40
+
+static void keep_screen_on(const SceCtrlData *ctrl_data)
+{
+  const s32 x = (s32)ctrl_data->Lx - 128;
+  const s32 y = (s32)ctrl_data->Ly - 128;
+
+  if (((ctrl_data->Buttons & PSP_CTRL_HOLD) == 0) &&
+      ((x < -STICK_ACTIVE) || (x > STICK_ACTIVE) || (y < -STICK_ACTIVE) || (y > STICK_ACTIVE)))
+    scePowerTick(0);
+}
+
 
 static void trigger_key(u32 key)
 {
@@ -183,6 +197,7 @@ GUI_ACTION_TYPE get_gui_input(void)
 
   sceCtrlReadBufferPositive(&ctrl_data, 1);
   watch_backlight();
+  keep_screen_on(&ctrl_data);
 
   if ((option_enable_analog != 0) && ((ctrl_data.Buttons & PSP_CTRL_HOLD) == 0))
   {
@@ -301,6 +316,8 @@ u32 update_input(void)
 
   if (__sceCtrlPeekBufferPositive)
     (*__sceCtrlPeekBufferPositive)(&ctrl_data, 1);
+
+  keep_screen_on(&ctrl_data);
 
   buttons = ctrl_data.Buttons & 0x0003FFFF;
 
