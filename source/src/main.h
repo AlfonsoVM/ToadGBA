@@ -88,6 +88,9 @@ extern u32 sleep_flag;
 
 extern u32 synchronize_flag;
 extern u32 psp_fps_debug;
+
+// A line of text at the bottom of the screen, for some frames
+void show_game_notice(const char *text, u32 frames);
 extern u32 option_grid;
 extern u32 option_frame_blend;
 extern u32 emulated_frame;

@@ -381,7 +381,13 @@ u32 update_input(void)
       solar_sensor_level--;
 
     if ((buttons & (PSP_CTRL_UP | PSP_CTRL_DOWN)) != 0)
+    {
+      char text[40];
+
+      snprintf(text, sizeof(text), MSG[MSG_NOTICE_SUN], (int)solar_sensor_level, SOLAR_LEVELS - 1);
+      show_game_notice(text, 90);
       return 0;
+    }
   }
 
   // Check for SELECT + Square combination to toggle FPS display

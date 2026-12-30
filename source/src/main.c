@@ -542,6 +542,56 @@ static void vblank_interrupt_handler(u32 sub, u32 *parg)
 // The FPS and the fast forward mark can be outside of the game image, where nothing is
 // drawn over them. Clear them when they change, in both frame buffers.
 
+#define NOTICE_Y (PSP_SCREEN_HEIGHT - FONTHEIGHT - 2)
+
+extern int overlay_needs_update;
+
+static char notice_text[80];
+static u32 notice_frames = 0;
+static u32 notice_number = 0;
+
+void show_game_notice(const char *text, u32 frames)
+{
+  snprintf(notice_text, sizeof(notice_text), "%s", text);
+  notice_frames = frames;
+  notice_number++;
+}
+
+static void draw_game_notice(void)
+{
+  if (notice_frames != 0)
+    print_string(notice_text, (PSP_SCREEN_WIDTH - (print_width(notice_text) * FONTWIDTH)) / 2, NOTICE_Y, COLOR15_WHITE, COLOR15_BLACK);
+}
+
+static void clear_old_notice(void)
+{
+  static u32 last_notice = 0;
+  static u32 frames_to_clear = 0;
+  u32 notice = (notice_frames != 0) ? notice_number : 0;
+
+  if (notice != last_notice)
+  {
+    // There is nothing to clear before the first one
+    if (last_notice != 0)
+      frames_to_clear = 2;
+
+    last_notice = notice;
+  }
+
+  if (frames_to_clear != 0)
+  {
+    char spaces[(PSP_SCREEN_WIDTH / FONTWIDTH) + 1];
+
+    frames_to_clear--;
+    memset(spaces, ' ', sizeof(spaces) - 1);
+    spaces[sizeof(spaces) - 1] = 0;
+    print_string(spaces, 0, NOTICE_Y, COLOR15_BLACK, COLOR15_BLACK);
+
+    // It may have cleared a part of the frame around the game too
+    overlay_needs_update = 1;
+  }
+}
+
 static void clear_old_text(void)
 {
   static u32 last_text = 0;
@@ -553,6 +603,8 @@ static void clear_old_text(void)
     last_text = text;
     frames_to_clear = 2;
   }
+
+  clear_old_notice();
 
   if (frames_to_clear != 0)
   {
@@ -590,8 +642,13 @@ static void synchronize(void)
     interval_skipped_frames = 0;
   }
 
+  if (notice_frames != 0)
+    notice_frames--;
+
   if (!skip_next_frame)
   {
+    draw_game_notice();
+
     // GBA - sleep mode
     if (reg[CPU_HALT_STATE] == CPU_STOP)
     {

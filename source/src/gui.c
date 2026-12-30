@@ -1553,6 +1553,16 @@ static void build_menus(void)
   main_options[5].new_group = 1;
   main_options[13].new_group = 1;
 
+  // Only in the games with a solar sensor, after the volume
+  if (gpio_sensor == GPIO_SENSOR_SOLAR)
+  {
+    const MenuOptionType sun = NUMBER(MSG_MENU_SUN, MSG_HELP_SUN, &solar_sensor_level, SOLAR_LEVELS - 1, NULL);
+
+    memmove(main_options + 8, main_options + 7, (main_menu.num_options - 7) * sizeof(MenuOptionType));
+    main_options[7] = sun;
+    main_menu.num_options++;
+  }
+
   SET_MENU(picture,
     CHOICE(MSG_PICTURE_PRESET, MSG_HELP_PRESET, &menu_picture_preset, preset, picture_preset_changed),
     CHOICE(MSG_PICTURE_SIZE, MSG_HELP_SIZE, &menu_picture_size, size, picture_size_changed),
