@@ -72,8 +72,9 @@
       "of the GBA. Auto does it only if the\n"
       "game flickers.",
     [MSG_HELP_BACKLIGHT] = 
-      "The light of the PSP itself. It goes\n"
-      "back to normal when you exit.",
+      "Light of the PSP while ToadGBA is open.\n"
+      "If you press the light button of the\n"
+      "console, the button is in charge again.",
     [MSG_HELP_COLOR] = 
       "Colors like the ones of each screen.\n"
       "Off has the colors of the game.",
@@ -254,7 +255,7 @@
     [MSG_BROWSER_NOT_SAVED] = "Saved game: no",
     [MSG_NOTICE_CAPTURE] = "Screenshot saved",
     [MSG_NOTICE_BACKLIGHT] = "This PSP does not allow it",
-    [MSG_BACKLIGHT_SYSTEM] = "PSP",
+    [MSG_BACKLIGHT_SYSTEM] = "PSP button",
     [MSG_NO_GAME] = "No game loaded",
     [MSG_DAYW_0] = "Sun",
     [MSG_DAYW_1] = "Mon",

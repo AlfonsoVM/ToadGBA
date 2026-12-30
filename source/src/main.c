@@ -430,6 +430,7 @@ u32 update_gba(void)
             update_backup();
 
           process_cheats();
+          watch_backlight();
 
           u32 draw_this_frame = skip_next_frame ^ 0x01;
 
@@ -1058,13 +1059,13 @@ static void setup_main(void)
   load_config_file();
   load_picture_config_file();
 
-  if (option_backlight != BACKLIGHT_SYSTEM)
-    update_backlight();
+  keep_backlight();
 
   setup_callbacks();
   sceImposeSetHomePopup(enable_home_menu ^ 1);
 
   load_setting_cfg();
+  create_cover_folder();
   load_bios_file();
 
   init_gamepak_buffer();
@@ -1314,8 +1315,7 @@ static int power_callback(int unknown, int powerInfo, void *arg)
     psp_sound_frequency(SOUND_SAMPLES, SOUND_FREQUENCY);
 
     // The PSP wakes up with its own light
-    if (option_backlight != BACKLIGHT_SYSTEM)
-      update_backlight();
+    keep_backlight();
 
     sleep_flag = 0;
   }

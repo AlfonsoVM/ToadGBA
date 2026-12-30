@@ -182,6 +182,7 @@ GUI_ACTION_TYPE get_gui_input(void)
   u32 inv_analog_sensitivity = 255 - analog_sensitivity;
 
   sceCtrlReadBufferPositive(&ctrl_data, 1);
+  watch_backlight();
 
   if ((option_enable_analog != 0) && ((ctrl_data.Buttons & PSP_CTRL_HOLD) == 0))
   {
