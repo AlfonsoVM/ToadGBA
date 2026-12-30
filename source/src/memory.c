@@ -367,7 +367,7 @@ static void load_backup_id(void);
 char backup_filename[MAX_FILE];
 static u32 save_backup(char *name);
 
-static u32 encode_bcd(u8 value);
+static u32 encode_bcd(u32 value);
 
 #define SAVESTATE_SIZE  0x80000 // 512K Byte (524288 Byte)
 u8 *write_mem_ptr;
@@ -2446,223 +2446,276 @@ CPU_ALERT_TYPE write_backup(u32 address, u32 value)
 }
 
 
-// RTC code derived from VBA's (due to lack of any real publically available
-// documentation...)
+// The RTC is a Seiko S3511 connected to the GPIO port of the cartridge:
+// Bit 0: SCK, clock. Bit 1: SIO, data. Bit 2: CS, chip select.
+// It reads each bit when the clock goes up, and answers when it goes down.
+// Checked against the behaviour of mGBA.
 
-static u32 encode_bcd(u8 value)
+static u32 rtc_clock = 1;
+static u32 rtc_output = 1;
+static u32 rtc_input = 0;
+static u32 gpio_latch = 0;
+
+static u32 encode_bcd(u32 value)
 {
   return ((value / 10) << 4) | (value % 10);
 }
 
-#define WRITE_RTC_REGISTER(index, _value)                                     \
-  update_address = 0x80000C4 + (index << 1);                                  \
-  rtc_registers[index] = _value;                                              \
-  rtc_page_index = update_address >> 15;                                      \
-  map = memory_map_read[rtc_page_index];                                      \
-                                                                              \
-  if (map == NULL)                                                            \
-    map = load_gamepak_page(rtc_page_index & 0x3FF);                          \
-                                                                              \
-  ADDRESS16(map, update_address & 0x7FFF) = _value;                           \
+// The game only can read the registers when the third one allows it
+static void show_gpio_registers(u8 *rom_page)
+{
+  u32 i;
+
+  for (i = 0; i < 3; i++)
+    ADDRESS16(rom_page, 0xC4 + (i << 1)) = ((rtc_registers[2] & 0x01) != 0) ? rtc_registers[i] : 0;
+}
+
+static void start_rtc_command(void)
+{
+  ScePspDateTime time;
+
+  rtc_bit_count = 0;
+  rtc_data_bytes = 1;
+  rtc_data[0] = 0xFF;
+
+  // All the commands start with 0110, and the last bit is the direction
+  if ((rtc_command & 0xF0) != 0x60)
+  {
+    rtc_command = 0;
+    return;
+  }
+
+  rtc_state = ((rtc_command & 0x01) != 0) ? RTC_OUTPUT_DATA : RTC_INPUT_DATA;
+
+  switch (rtc_command & 0xFE)
+  {
+    case RTC_COMMAND_RESET:
+      rtc_status = 0;
+      break;
+
+    case RTC_COMMAND_WRITE_STATUS:
+      if (rtc_state == RTC_OUTPUT_DATA)
+        rtc_data[0] = rtc_status;
+      break;
+
+    case RTC_COMMAND_OUTPUT_TIME_FULL & 0xFE:
+    case RTC_COMMAND_OUTPUT_TIME & 0xFE:
+    {
+      u32 *data = rtc_data;
+
+      sceRtcGetCurrentClockLocalTime(&time);
+
+      if ((rtc_command & 0xFE) == (RTC_COMMAND_OUTPUT_TIME_FULL & 0xFE))
+      {
+        *data++ = encode_bcd(time.year % 100);
+        *data++ = encode_bcd(time.month);
+        *data++ = encode_bcd(time.day);
+        *data++ = encode_bcd(sceRtcGetDayOfWeek(time.year, time.month, time.day));
+      }
+
+      // Bit 6 of the status: 24 hours
+      *data++ = encode_bcd(((rtc_status & 0x40) != 0) ? time.hour : (time.hour % 12));
+      *data++ = encode_bcd(time.minute);
+      *data++ = encode_bcd(time.second);
+
+      rtc_data_bytes = data - rtc_data;
+      break;
+    }
+  }
+}
+
+static u32 update_rtc(u32 pins, u32 direction)
+{
+  // The pins that the game does not write are the ones of the RTC. SCK and CS stay low.
+  #define SET_RTC_OUTPUT(bit) pins = (pins & direction) | (((bit) << 1) & ~direction)
+
+  SET_RTC_OUTPUT((pins >> 1) & 0x01);
+
+  if ((pins & 0x04) == 0)
+  {
+    rtc_state = RTC_IDLE;
+    rtc_clock = 1;
+    rtc_output = 1;
+    SET_RTC_OUTPUT(1);
+
+    return pins;
+  }
+
+  if (rtc_state == RTC_IDLE)
+  {
+    rtc_state = RTC_COMMAND;
+    rtc_command = 0;
+    rtc_bit_count = 0;
+  }
+
+  switch (rtc_state)
+  {
+    case RTC_COMMAND:
+      SET_RTC_OUTPUT(1);
+
+      if ((pins & 0x01) == 0)
+        rtc_input = (pins >> 1) & 0x01;
+      else if (rtc_clock == 0)
+      {
+        rtc_command |= rtc_input << (7 - rtc_bit_count);
+
+        if (++rtc_bit_count == 8)
+          start_rtc_command();
+      }
+      break;
+
+    case RTC_INPUT_DATA:
+      SET_RTC_OUTPUT(1);
+
+      if ((pins & 0x01) == 0)
+        rtc_input = (pins >> 1) & 0x01;
+      else if (rtc_clock == 0)
+      {
+        if (rtc_bit_count == 0)
+          rtc_data[0] = 0;
+
+        // If the bit changes at the same time as the clock, it is a 0
+        rtc_data[0] |= (rtc_input & (pins >> 1)) << rtc_bit_count;
+
+        if (++rtc_bit_count == 8)
+        {
+          rtc_bit_count = 0;
+
+          if (rtc_command == RTC_COMMAND_WRITE_STATUS)
+            rtc_status = rtc_data[0];
+        }
+      }
+      break;
+
+    case RTC_OUTPUT_DATA:
+      if ((rtc_clock != 0) && ((pins & 0x01) == 0))
+      {
+        rtc_output = (rtc_data[rtc_bit_count >> 3] >> (rtc_bit_count & 0x07)) & 0x01;
+
+        if ((u32)++rtc_bit_count == (rtc_data_bytes << 3))
+          rtc_bit_count = 0;
+      }
+
+      SET_RTC_OUTPUT(rtc_output);
+      break;
+
+    case RTC_DISABLED:
+    case RTC_IDLE:
+      break;
+  }
+
+  rtc_clock = pins & 0x01;
+
+  return pins;
+}
+
+static u32 gpio_sensor_edge = 0;
+static u32 gyro_sensor_bits = 0;
+static u32 solar_sensor_counter = 0;
+
+// Bit 0: start, bit 1: clock, bit 2: data, bit 3: rumble
+static u32 update_gyro_sensor(u32 pins, u32 direction)
+{
+  u32 is_output = (gpio_sensor_edge != 0) && ((pins & 0x02) == 0);
+
+  if ((pins & 0x01) != 0)
+  {
+    gyro_sensor_bits = gyro_sensor;
+    is_output = 1;
+  }
+
+  if (is_output != 0)
+  {
+    pins = (pins & direction) | (((gyro_sensor_bits >> 13) & 0x04) & ~direction);
+    gyro_sensor_bits <<= 1;
+  }
+
+  gpio_sensor_edge = pins & 0x02;
+
+  return pins;
+}
+
+// Bit 0: clock, bit 1: reset, bit 2: the RTC is selected, bit 3: data
+static u32 update_solar_sensor(u32 pins, u32 direction)
+{
+  // How many pulses the sensor takes to answer: fewer when there is more light
+  static const u8 solar_pulses[SOLAR_LEVELS] = { 233, 228, 222, 215, 206, 191, 171, 149, 124, 94, 50 };
+
+  if ((pins & 0x04) != 0)
+    return pins;
+
+  if ((pins & 0x02) != 0)
+  {
+    solar_sensor_counter = 0;
+    gpio_sensor_edge = 1;
+  }
+
+  if (((pins & 0x01) != 0) && (gpio_sensor_edge != 0))
+    solar_sensor_counter++;
+
+  gpio_sensor_edge = (pins & 0x01) == 0;
+
+  if (solar_sensor_counter >= solar_pulses[solar_sensor_level])
+    pins |= 0x08 & ~direction;
+  else
+    pins &= ~0x08 | direction;
+
+  return pins;
+}
 
 CPU_ALERT_TYPE write_rtc(u32 address, u32 value)
 {
-  u32 rtc_page_index;
-  u32 update_address;
-  u8 *map = NULL;
+  u8 *map;
+  u32 pins, direction;
 
-  address &= 0xFF;
-  value &= 0xFFFF;
+  value &= 0x0F;
 
-  switch (address)
+  switch (address & 0xFE)
   {
-    // RTC command
-    // Bit 0: SCHK, perform action
-    // Bit 1: IO, input/output command data
-    // Bit 2: CS, select input/output? If high make I/O write only
+    // Data
     case 0xC4:
-      if (rtc_state == RTC_DISABLED)
-        rtc_state = RTC_IDLE;
-
-      if ((rtc_registers[0] & 0x04) == 0)
-        value = (rtc_registers[0] & 0x02) | (value & ~0x02);
-
-      if ((rtc_registers[2] & 0x01) != 0)
-      {
-        // To begin writing a command 1, 5 must be written to the command
-        // registers.
-        if ((rtc_state == RTC_IDLE) && (rtc_registers[0] == 0x01) && (value == 0x05))
-        {
-          // We're now ready to begin receiving a command.
-          WRITE_RTC_REGISTER(0, value);
-          rtc_state = RTC_COMMAND;
-          rtc_command = 0;
-          rtc_bit_count = 7;
-        }
-        else
-        {
-          WRITE_RTC_REGISTER(0, value);
-          switch (rtc_state)
-          {
-            // Accumulate RTC command by receiving the next bit, and if we
-            // have accumulated enough bits to form a complete command
-            // execute it.
-            case RTC_COMMAND:
-              if ((rtc_registers[0] & 0x01) != 0)
-              {
-                rtc_command |= (((value & 0x02) >> 1) << rtc_bit_count);
-                rtc_bit_count--;
-              }
-
-              // Have we received a full RTC command? If so execute it.
-              if (rtc_bit_count < 0)
-              {
-                switch (rtc_command)
-                {
-                  // Resets RTC
-                  case RTC_COMMAND_RESET:
-                    rtc_state = RTC_IDLE;
-                    memset(rtc_registers, 0, sizeof(rtc_registers));
-                    break;
-
-                  // Sets status of RTC
-                  case RTC_COMMAND_WRITE_STATUS:
-                    rtc_state = RTC_INPUT_DATA;
-                    rtc_data_bytes = 1;
-                    rtc_write_mode = RTC_WRITE_STATUS;
-                    break;
-
-                  // Outputs current status of RTC
-                  case RTC_COMMAND_READ_STATUS:
-                    rtc_state = RTC_OUTPUT_DATA;
-                    rtc_data_bytes = 1;
-                    rtc_data[0] = rtc_status;
-                    break;
-
-                  // Actually outputs the time, all of it
-                  case RTC_COMMAND_OUTPUT_TIME_FULL:
-                  {
-                    ScePspDateTime current_time;
-                    int day_of_week;
-
-                    sceRtcGetCurrentClockLocalTime(&current_time);
-                    day_of_week = sceRtcGetDayOfWeek(current_time.year, current_time.month, current_time.day);
-
-                    if (day_of_week == 0)
-                      day_of_week = 6;
-                    else
-                      day_of_week--;
-
-                    rtc_state = RTC_OUTPUT_DATA;
-                    rtc_data_bytes = 7;
-                    rtc_data[0] = encode_bcd(current_time.year % 100);
-                    rtc_data[1] = encode_bcd(current_time.month);
-                    rtc_data[2] = encode_bcd(current_time.day);
-                    rtc_data[3] = encode_bcd(day_of_week);
-                    rtc_data[4] = encode_bcd(current_time.hour);
-                    rtc_data[5] = encode_bcd(current_time.minute);
-                    rtc_data[6] = encode_bcd(current_time.second);
-                    break;
-                  }
-
-                  // Only outputs the current time of day.
-                  case RTC_COMMAND_OUTPUT_TIME:
-                  {
-                    ScePspDateTime current_time;
-                    sceRtcGetCurrentClockLocalTime(&current_time);
-
-                    rtc_state = RTC_OUTPUT_DATA;
-                    rtc_data_bytes = 3;
-                    rtc_data[0] = encode_bcd(current_time.hour);
-                    rtc_data[1] = encode_bcd(current_time.minute);
-                    rtc_data[2] = encode_bcd(current_time.second);
-                    break;
-                  }
-                }
-                rtc_bit_count = 0;
-              }
-              break;
-
-            // Receive parameters from the game as input to the RTC
-            // for a given command. Read one bit at a time.
-            case RTC_INPUT_DATA:
-              // Bit 1 of parameter A must be high for input
-              if ((rtc_registers[1] & 0x02) != 0)
-              {
-                // Read next bit for input
-                if ((value & 0x01) == 0)
-                {
-                  rtc_data[rtc_bit_count >> 3] |= ((value & 0x01) << (7 - (rtc_bit_count & 0x07)));
-                }
-                else
-                {
-                  rtc_bit_count++;
-
-                  if ((u32)rtc_bit_count == (rtc_data_bytes << 3))
-                  {
-                    rtc_state = RTC_IDLE;
-                    switch (rtc_write_mode)
-                    {
-                      case RTC_WRITE_STATUS:
-                        rtc_status = rtc_data[0];
-                        break;
-
-                      case RTC_WRITE_TIME:
-                      case RTC_WRITE_TIME_FULL:
-                        break;
-                    }
-                  }
-                }
-              }
-              break;
-
-            case RTC_OUTPUT_DATA:
-              // Bit 1 of parameter A must be low for output
-              if ((rtc_registers[1] & 0x02) == 0)
-              {
-                // Write next bit to output, on bit 1 of parameter B
-                if ((value & 0x01) == 0)
-                {
-                  u8 current_output_byte = rtc_registers[2];
-                  current_output_byte = (current_output_byte & ~0x02) | (((rtc_data[rtc_bit_count >> 3] >> (rtc_bit_count & 0x07)) & 0x01) << 1);
-
-                  WRITE_RTC_REGISTER(0, current_output_byte);
-                }
-                else
-                {
-                  rtc_bit_count++;
-
-                  if ((u32)rtc_bit_count == (rtc_data_bytes << 3))
-                  {
-                    rtc_state = RTC_IDLE;
-                    memset(rtc_registers, 0, sizeof(rtc_registers));
-                  }
-                }
-              }
-              break;
-
-            case RTC_DISABLED:
-            case RTC_IDLE:
-              break;
-          }
-        }
-      }
-      else
-      {
-        WRITE_RTC_REGISTER(2, value);
-      }
+      gpio_latch = value;
       break;
 
-    // Write parameter A
+    // Direction: the pins that the game writes
     case 0xC6:
-      WRITE_RTC_REGISTER(1, value);
+      rtc_registers[1] = value;
       break;
 
-    // Write parameter B
+    // Control
     case 0xC8:
-      WRITE_RTC_REGISTER(2, value);
+      rtc_registers[2] = value & 0x01;
       break;
+
+    default:
+      return CPU_ALERT_NONE;
   }
+
+  if (rtc_state == RTC_DISABLED)
+    rtc_state = RTC_IDLE;
+
+  if ((address & 0xFE) != 0xC8)
+  {
+    direction = rtc_registers[1];
+    pins = (rtc_registers[0] & ~direction) | (gpio_latch & direction);
+
+    if (gpio_sensor == GPIO_SENSOR_GYRO)
+      pins = update_gyro_sensor(pins, direction);
+    else
+      pins = update_rtc(pins, direction);
+
+    if (gpio_sensor == GPIO_SENSOR_SOLAR)
+      pins = update_solar_sensor(pins, direction);
+
+    rtc_registers[0] = pins;
+  }
+
+  map = memory_map_read[0x8000000 / (32 * 1024)];
+
+  if (map == NULL)
+    map = load_gamepak_page(0);
+
+  show_gpio_registers(map);
 
   return CPU_ALERT_NONE;
 }
@@ -2963,7 +3016,7 @@ u8 *load_gamepak_page(u32 physical_index)
 
   // If RTC is active page the RTC register bytes so they can be read
   if ((rtc_state != RTC_DISABLED) && (physical_index == 0))
-    memcpy(swap_location + 0xC4, rtc_registers, sizeof(rtc_registers));
+    show_gpio_registers(swap_location);
 
   return swap_location;
 }
@@ -3183,6 +3236,13 @@ static void load_backup_id(void)
 
   backup_type = BACKUP_NONE;
   eeprom_in_use = 0;
+  if ((gamepak_rom[0xAC] == 'R') && (gamepak_rom[0xAD] == 'Z') && (gamepak_rom[0xAE] == 'W'))
+    gpio_sensor = GPIO_SENSOR_GYRO;
+  else if (gamepak_rom[0xAC] == 'U')
+    gpio_sensor = GPIO_SENSOR_SOLAR;
+  else
+    gpio_sensor = GPIO_SENSOR_NONE;
+
   backup_has_no_sram = ((gamepak_rom[0xAC] == 'F') || (gamepak_rom[0xAC] == 'K'));
   flash_commands_seen = 0;
   flash_is_sram = 0;
