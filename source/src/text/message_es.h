@@ -69,7 +69,7 @@
     [MSG_HELP_SIZE_STRETCH] = "Toda la pantalla, sin negro a los\nlados. Todo se ve algo más ancho.",
     [MSG_HELP_SIZE_4_3] = "Como una tele antigua. Todo se ve algo\nmás estrecho.",
     [MSG_HELP_SIZE_FILL] = "Toda la pantalla sin estirar, pero se\npierde lo de arriba y lo de abajo.",
-    [MSG_HELP_SIZE_CUSTOM] = "El tamaño de la opción siguiente.",
+    [MSG_HELP_SIZE_CUSTOM] = "Lo eliges tú en la opción de debajo.",
     [MSG_HELP_ZOOM] = "Para elegir cualquier tamaño. 170% es\nCompleto. A partir de ahí se corta.",
     [MSG_HELP_FILTER] = "Cómo se agrandan los píxeles. Sharp\nBilinear es nítido y parejo.",
     [MSG_HELP_GRID] = 
@@ -274,7 +274,7 @@
     [MSG_BROWSER_NOT_SAVED] = "Partida guardada: no",
     [MSG_NOTICE_CAPTURE] = "Captura guardada",
     [MSG_NOTICE_BACKLIGHT] = "Esta PSP no lo permite",
-    [MSG_BACKLIGHT_SYSTEM] = "Botón de la PSP",
+    [MSG_BACKLIGHT_SYSTEM] = "Botón PSP",
     [MSG_NO_GAME] = "Sin juego",
     [MSG_DAYW_0] = "dom",
     [MSG_DAYW_1] = "lun",

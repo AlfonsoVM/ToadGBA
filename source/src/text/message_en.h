@@ -69,7 +69,7 @@
     [MSG_HELP_SIZE_STRETCH] = "The whole screen, without black at the\nsides. All looks a bit wider.",
     [MSG_HELP_SIZE_4_3] = "Like an old TV. All looks a bit\nnarrower.",
     [MSG_HELP_SIZE_FILL] = "The whole screen without stretching,\nbut the top and the bottom are lost.",
-    [MSG_HELP_SIZE_CUSTOM] = "The size of the next option.",
+    [MSG_HELP_SIZE_CUSTOM] = "You choose it in the option below.",
     [MSG_HELP_ZOOM] = "To choose any size. 170% is the one of\nFull. From there on it is cut.",
     [MSG_HELP_FILTER] = "How the pixels are enlarged. Sharp\nBilinear is clear and even.",
     [MSG_HELP_GRID] = 
