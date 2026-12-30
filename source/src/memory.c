@@ -363,6 +363,7 @@ static u32 evict_gamepak_page(void);
 
 char backup_id[16];
 static void load_backup_id(void);
+static void detect_eeprom_size(u32 length);
 
 char backup_filename[MAX_FILE];
 static u32 save_backup(char *name);
@@ -1520,8 +1521,8 @@ static void waitstate_control(u32 value)
       dma3->length_type = (value >> 10) & 0x01;                               \
       dma3->length = (length == 0) ? 0x10000 : length;                        \
                                                                               \
-      if (((dma3->dest_address >> 24) == 0x0D) && (length == 17))             \
-        eeprom_size = EEPROM_8_KBYTE;                                         \
+      if ((dma3->dest_address >> 24) == 0x0D)                                 \
+        detect_eeprom_size(length);                                           \
                                                                               \
       if (dma3->start_type == DMA_START_IMMEDIATELY)                          \
         return dma_transfer(dma + 3);                                         \
@@ -1686,76 +1687,113 @@ CPU_ALERT_TYPE write_io_register16(u32 address, u32 value)
       ADDRESS32(io_registers, 0x3C) = value;
       break;
 
+    // All of these can not be written while the sound is off. The bit that starts a channel
+    // is not kept: writing the other byte of the register would start it again.
+
     // Sound 1 control sweep
     case 0x60:
-      gbc_sound_tone_control_sweep(value);
-      ADDRESS16(io_registers, 0x60) = value;
+      if (sound_on != 0)
+      {
+        gbc_sound_tone_control_sweep(value);
+        ADDRESS16(io_registers, 0x60) = value;
+      }
       break;
 
     // Sound 1 control duty/length/envelope
     case 0x62:
-      gbc_sound_tone_control_low(0, value);
-      ADDRESS16(io_registers, 0x62) = value;
+      if (sound_on != 0)
+      {
+        gbc_sound_tone_control_low(0, value);
+        ADDRESS16(io_registers, 0x62) = value;
+      }
       break;
 
     // Sound 1 control frequency
     case 0x64:
-      gbc_sound_tone_control_high(0, value);
-      ADDRESS16(io_registers, 0x64) = value;
+      if (sound_on != 0)
+      {
+        gbc_sound_tone_control_high(0, value);
+        ADDRESS16(io_registers, 0x64) = value & 0x7FFF;
+      }
       break;
 
     // Sound 2 control duty/length/envelope
     case 0x68:
-      gbc_sound_tone_control_low(1, value);
-      ADDRESS16(io_registers, 0x68) = value;
+      if (sound_on != 0)
+      {
+        gbc_sound_tone_control_low(1, value);
+        ADDRESS16(io_registers, 0x68) = value;
+      }
       break;
 
     // Sound 2 control frequency
     case 0x6C:
-      gbc_sound_tone_control_high(1, value);
-      ADDRESS16(io_registers, 0x6C) = value;
+      if (sound_on != 0)
+      {
+        gbc_sound_tone_control_high(1, value);
+        ADDRESS16(io_registers, 0x6C) = value & 0x7FFF;
+      }
       break;
 
     // Sound 3 control wave
     case 0x70:
-      gbc_sound_wave_control(value);
-      ADDRESS16(io_registers, 0x70) = value;
+      if (sound_on != 0)
+      {
+        gbc_sound_wave_control(value);
+        ADDRESS16(io_registers, 0x70) = value;
+      }
       break;
 
     // Sound 3 control length/volume
     case 0x72:
-      gbc_sound_tone_control_low_wave(value);
-      ADDRESS16(io_registers, 0x72) = value;
+      if (sound_on != 0)
+      {
+        gbc_sound_tone_control_low_wave(value);
+        ADDRESS16(io_registers, 0x72) = value;
+      }
       break;
 
     // Sound 3 control frequency
     case 0x74:
-      gbc_sound_tone_control_high_wave(value);
-      ADDRESS16(io_registers, 0x74) = value;
+      if (sound_on != 0)
+      {
+        gbc_sound_tone_control_high_wave(value);
+        ADDRESS16(io_registers, 0x74) = value & 0x7FFF;
+      }
       break;
 
     // Sound 4 control length/envelope
     case 0x78:
-      gbc_sound_tone_control_low(3, value);
-      ADDRESS16(io_registers, 0x78) = value;
+      if (sound_on != 0)
+      {
+        gbc_sound_tone_control_low(3, value);
+        ADDRESS16(io_registers, 0x78) = value;
+      }
       break;
 
     // Sound 4 control frequency
     case 0x7C:
-      gbc_sound_noise_control(value);
-      ADDRESS16(io_registers, 0x7C) = value;
+      if (sound_on != 0)
+      {
+        gbc_sound_noise_control(value);
+        ADDRESS16(io_registers, 0x7C) = value & 0x7FFF;
+      }
       break;
 
     // Sound control L
     case 0x80:
-      sound_control_low(value);
-      ADDRESS16(io_registers, 0x80) = value;
+      if (sound_on != 0)
+      {
+        sound_control_low(value);
+        ADDRESS16(io_registers, 0x80) = value;
+      }
       break;
 
     // Sound control H
     case 0x82:
       sound_control_high(value);
-      ADDRESS16(io_registers, 0x82) = value;
+      // Without the bits that empty the FIFOs, for the same reason
+      ADDRESS16(io_registers, 0x82) = value & 0x770F;
       break;
 
     // Sound control X
@@ -1988,8 +2026,27 @@ CPU_ALERT_TYPE write_io_register32(u32 address, u32 value)
 }
 
 
-// EEPROM is 512 bytes by default; it is autodetecte as 8KB if
-// 14bit address DMAs are made (this is done in the DMA handler).
+// EEPROM is 512 bytes by default. The length of the DMAs (this is called by the DMA
+// handler) tells the size of its addresses: 6 bits with 512 bytes and 14 with 8 KB. The
+// size of the file is not enough, other emulators always save 8 KB.
+
+static void detect_eeprom_size(u32 length)
+{
+  switch (length)
+  {
+    // Read, write
+    case 9:
+    case 73:
+      eeprom_size = EEPROM_512_BYTE;
+      break;
+
+    case 17:
+    case 81:
+      eeprom_size = EEPROM_8_KBYTE;
+      break;
+  }
+}
+
 
 CPU_ALERT_TYPE write_eeprom(u32 address, u32 value)
 {
@@ -3278,7 +3335,11 @@ s32 load_backup(char *name)
 
   if (FILE_CHECK_VALID(backup_file))
   {
-    u32 backup_size = file_length(backup_path);
+    // Other emulators add 16 bytes at the end of the ones with a clock
+    u32 backup_size = file_length(backup_path) & ~0x10;
+
+    if (backup_size > sizeof(gamepak_backup))
+      backup_size = sizeof(gamepak_backup);
 
     FILE_READ(backup_file, gamepak_backup, backup_size);
     FILE_CLOSE(backup_file);
@@ -3316,9 +3377,17 @@ s32 load_backup(char *name)
           sram_size   = SRAM_SIZE_32KB;
           break;
 
-        // Could be either flash or SRAM, go with flash
+        // Could be either flash or SRAM, go with flash if the game does not say it
         case 0x10000:
-          sram_size  = BACKUP_FLASH;
+          if (backup_type == BACKUP_SRAM)
+          {
+            sram_size = SRAM_SIZE_64KB;
+            break;
+          }
+
+          if (backup_type == BACKUP_NONE)
+            backup_type = BACKUP_FLASH;
+
           flash_size = FLASH_SIZE_64KB;
           flash_device_id = FLASH_DEVICE_PANASONIC_64KB;
           flash_manufacturer_id = FLASH_MANUFACTURER_PANASONIC;

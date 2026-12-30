@@ -3248,6 +3248,47 @@ static s32 BinarySearch(u32 *Array, u32 Value, s32 Size)
     return -1;
 }
 
+// Some games jump to many different places of the same unrolled loop in RAM. With a block
+// from each one to the end of the loop, the cache for RAM is full several times per second.
+// When that happens, the ARM blocks end at every 256 bytes, so all of them share the rest.
+// If it is not enough, at every 128 or 64.
+
+#define RAM_BLOCK_ALIGN_MAX   (256)
+#define RAM_BLOCK_ALIGN_MIN   (64)
+#define RAM_FULL_CACHE_LIMIT  (4)
+#define RAM_FULL_CACHE_TICKS  (280896 * 60)
+
+extern u32 cpu_ticks;
+
+static u32 ram_block_align = 0;
+static u32 ram_full_cache_count = 0;
+static u32 ram_full_cache_ticks = 0;
+
+static void count_full_ram_cache(void)
+{
+  if ((cpu_ticks - ram_full_cache_ticks) > RAM_FULL_CACHE_TICKS)
+  {
+    ram_full_cache_ticks = cpu_ticks;
+    ram_full_cache_count = 0;
+  }
+
+  if (++ram_full_cache_count >= RAM_FULL_CACHE_LIMIT)
+  {
+    ram_full_cache_count = 0;
+
+    if (ram_block_align == 0)
+      ram_block_align = RAM_BLOCK_ALIGN_MAX;
+    else if (ram_block_align > RAM_BLOCK_ALIGN_MIN)
+      ram_block_align >>= 1;
+  }
+}
+
+#define ends_short_block_arm()                                                \
+  ((ram_block_align != 0) && ((block_end_pc & (ram_block_align - 1)) == 0))   \
+
+#define ends_short_block_thumb()                                              \
+  (0)                                                                         \
+
 #define scan_block(type, smc_write_op)                                        \
 {                                                                             \
   u8 continue_block = 1;                                                      \
@@ -3335,6 +3376,13 @@ static s32 BinarySearch(u32 *Array, u32 Value, s32 Size)
     if ((block_data_position >= effective_max_block_size) ||                  \
         ((block_end_pc & 0xFF03FFFF) == 0x0203FFF0) ||                        \
         ((block_end_pc & 0xFF007FFF) == 0x03007F00))                          \
+    {                                                                         \
+      translation_gate_required = 1;                                          \
+      continue_block = 0;                                                     \
+    }                                                                         \
+                                                                              \
+    if ((continue_block != 0) && (translation_region == TRANSLATION_REGION_WRITABLE) &&\
+        ends_short_block_##type())                                            \
     {                                                                         \
       translation_gate_required = 1;                                          \
       continue_block = 0;                                                     \
@@ -3648,6 +3696,7 @@ static u8 *translate_block_##type(u32 pc)                                     \
                                                                               \
   if (translation_gate_required != 0)                                         \
   {                                                                           \
+    generate_cycle_update();                                                  \
     generate_translation_gate(type);                                          \
   }                                                                           \
                                                                               \
@@ -4025,10 +4074,13 @@ void flush_translation_cache(TRANSLATION_REGION_TYPE translation_region, CACHE_F
       switch (flush_reason)
       {
         case FLUSH_REASON_INITIALIZING:
+          ram_block_align = 0;
           clear_metadata_area(METADATA_AREA_ROM,  CLEAR_REASON_INITIALIZING);
           clear_metadata_area(METADATA_AREA_BIOS, CLEAR_REASON_INITIALIZING);
           break;
         case FLUSH_REASON_LOADING_ROM:
+          ram_block_align = 0;
+          ram_full_cache_count = 0;
           clear_metadata_area(METADATA_AREA_ROM,  CLEAR_REASON_LOADING_ROM);
           clear_metadata_area(METADATA_AREA_BIOS, CLEAR_REASON_LOADING_ROM);
           flush_translation_cache(TRANSLATION_REGION_WRITABLE, FLUSH_REASON_NATIVE_BRANCHING);
@@ -4061,6 +4113,7 @@ void flush_translation_cache(TRANSLATION_REGION_TYPE translation_region, CACHE_F
           clear_metadata_area(METADATA_AREA_VRAM,  CLEAR_REASON_NATIVE_BRANCHING);
           break;
         case FLUSH_REASON_FULL_CACHE:
+          count_full_ram_cache();
           clear_metadata_area(METADATA_AREA_IWRAM, CLEAR_REASON_FULL_CACHE);
           clear_metadata_area(METADATA_AREA_EWRAM, CLEAR_REASON_FULL_CACHE);
           clear_metadata_area(METADATA_AREA_VRAM,  CLEAR_REASON_FULL_CACHE);
