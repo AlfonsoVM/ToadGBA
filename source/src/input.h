@@ -82,6 +82,20 @@ extern u32 enable_tilt_sensor;
 extern u32 tilt_sensorX;
 extern u32 tilt_sensorY;
 
+// Sensors connected to the GPIO port of the cartridge
+enum
+{
+  GPIO_SENSOR_NONE,
+  GPIO_SENSOR_GYRO,  // WarioWare Twisted
+  GPIO_SENSOR_SOLAR  // Boktai
+};
+
+#define SOLAR_LEVELS 11
+
+extern u32 gpio_sensor;
+extern u32 gyro_sensor;
+extern u32 solar_sensor_level;
+
 void init_input(void);
 void init_input_kernel(void);
 

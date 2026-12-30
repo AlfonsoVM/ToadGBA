@@ -15,6 +15,7 @@
     [MSG_MENU_STATES] = "Todos los estados",
     [MSG_MENU_LOAD_GAME] = "Cambiar de juego",
     [MSG_MENU_PICTURE] = "Imagen",
+    [MSG_MENU_SUN] = "Luz del sol : %d",
     [MSG_MENU_VOLUME] = "Volumen : %s",
     [MSG_MENU_SPEED] = "Velocidad",
     [MSG_MENU_CONTROLS] = "Controles",
@@ -30,6 +31,7 @@
     [MSG_HELP_STATES] = "Ver las diez ranuras con su imagen y\nsu fecha.",
     [MSG_HELP_LOAD_GAME] = "Elegir otro juego.",
     [MSG_HELP_PICTURE] = "Tamaño, nitidez, rejilla y colores.",
+    [MSG_HELP_SUN] = "Luz para el sensor solar.\nTambién con SELECT + arriba/abajo.",
     [MSG_HELP_VOLUME] = "Sonido del juego. También sirven los\nbotones de la PSP.",
     [MSG_HELP_SPEED] = "Salto de imágenes, reloj de la CPU y\ncontador de FPS.",
     [MSG_HELP_CONTROLS] = "Botones y joystick.",
@@ -129,7 +131,7 @@
       "perder velocidad. Smart y Auto saltan\n"
       "solo si hace falta.",
     [MSG_HELP_FRAMESKIP_VALUE] = "Imágenes seguidas que se pueden\nsaltar.",
-    [MSG_HELP_CLOCK] = "333 MHz es lo más rápido. Con menos\ngasta menos batería.",
+    [MSG_HELP_CLOCK] = "333 MHz es lo más rápido. Auto lo baja si\nal juego le sobra, para gastar menos.",
     [MSG_HELP_FPS] = "Imágenes por segundo, sobre el juego.",
     [MSG_HELP_COMPATIBILITY] = 
       "Para un juego que falle. Es más lento,\n"
@@ -273,6 +275,9 @@
     [MSG_LOADING_ROM] = "Cargando...",
     [MSG_SEARCHING_BACKUP_ID] = "Buscando el tipo de guardado",
     [MSG_GBA_SLEEP_MODE] = "Modo de reposo",
+    [MSG_NOTICE_GYRO] = "En este juego el stick sirve para girar",
+    [MSG_NOTICE_SOLAR] = "SELECT + arriba/abajo: más o menos sol",
+    [MSG_NOTICE_SUN] = "Sol %d/%d",
     [MSG_ERR_LOAD_GAMEPACK] = "No se pudo cargar el juego.",
     [MSG_ERR_OPEN_GAMEPACK] = "No se pudo abrir el juego.",
     [MSG_ERR_START_CALLBACK_THREAD] = "No se pudo iniciar el hilo de avisos.",
