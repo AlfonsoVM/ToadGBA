@@ -153,15 +153,28 @@
     [MSG_SPEED_FPS] = "Show FPS : %s",
     [MSG_SPEED_COMPATIBILITY] = "Exact timing : %s",
     [MSG_SPEED_STACK] = "Fast stack : %s",
-    [MSG_HELP_FRAMESKIP] = 
-      "Images that are not drawn, to keep the\n"
-      "speed. Smart and Auto skip only if it\n"
-      "is needed.",
+    [MSG_HELP_FRAMESKIP] =
+      "Skips images only if the game is slow,\n"
+      "when it is already late.",
+    [MSG_HELP_FRAMESKIP_MANUAL] =
+      "Always skips the images of the option\n"
+      "below, even if it is not needed.",
+    [MSG_HELP_FRAMESKIP_OFF] =
+      "Draws all the images. A heavy game\n"
+      "will go slower.",
+    [MSG_HELP_FRAMESKIP_SMART] =
+      "Recommended. Skips images only if the\n"
+      "game is slow, just before it is late,\n"
+      "so it looks smoother than Auto.",
     [MSG_HELP_FRAMESKIP_VALUE] = "Images in a row that can be skipped.",
-    [MSG_HELP_CLOCK] = 
-      "333 MHz is the fastest. Auto lowers it\n"
-      "when the game does not need it, to\n"
-      "save battery.",
+    [MSG_HELP_CLOCK] =
+      "Always the same speed. 333 MHz is the\n"
+      "fastest, and the one that uses more\n"
+      "battery.",
+    [MSG_HELP_CLOCK_AUTO] =
+      "Recommended. Slows the PSP down when\n"
+      "the game does not need all its speed,\n"
+      "to use less battery.",
     [MSG_HELP_FPS] = "Images per second, over the game.",
     [MSG_HELP_COMPATIBILITY] = 
       "For a game that fails. It is slower,\n"
@@ -179,7 +192,7 @@
     [MSG_HELP_BUTTONS] = "What each button of the PSP does.",
     [MSG_HELP_ANALOG] = "What the stick does, and how far it\nhas to move.",
     [MSG_HELP_SHORTCUTS] =
-      "Things that you can do in the game with\n"
+      "What you can do in the game with\n"
       "SELECT and " KEY_TRIANGLE " or " KEY_SQUARE ".",
     [MSG_SHORTCUTS_USE] = "Use the shortcuts : %s",
     [MSG_SHORTCUTS_TRIANGLE] = "SELECT + " KEY_TRIANGLE " : %s",

@@ -56,7 +56,7 @@ u32 option_overlay_offset_y = 56;   // Y offset for game screen (0-112) - defaul
 
 u32 option_frameskip_type = FRAMESKIP_SMART;
 u32 option_frameskip_value = 3;
-u32 option_clock_speed = PSP_CLOCK_333;
+u32 option_clock_speed = PSP_CLOCK_AUTO;
 
 char main_path[MAX_PATH];
 

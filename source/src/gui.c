@@ -1758,7 +1758,7 @@ static void restore_defaults(void)
   psp_fps_debug              = 0;
   option_frameskip_type      = FRAMESKIP_SMART;
   option_frameskip_value     = 3;
-  option_clock_speed         = PSP_CLOCK_333;
+  option_clock_speed         = PSP_CLOCK_AUTO;
   option_sound_volume        = 10;
   option_stack_optimize      = 1;
   option_boot_mode           = 0;
@@ -2481,7 +2481,10 @@ static void draw_menu_path(char *path, u32 size)
 
 static const char *get_option_help(const MenuOptionType *option)
 {
-  if ((option->help == MSG_HELP_SCOPE) || (option->help == MSG_HELP_SIZE) || (option->help == MSG_HELP_BLEND))
+  if (option->help == MSG_HELP_CLOCK)
+    return MSG[(*(option->value) == PSP_CLOCK_AUTO) ? MSG_HELP_CLOCK_AUTO : MSG_HELP_CLOCK];
+
+  if ((option->help == MSG_HELP_SCOPE) || (option->help == MSG_HELP_FRAMESKIP) || (option->help == MSG_HELP_SIZE) || (option->help == MSG_HELP_BLEND))
     return MSG[option->help + *(option->value)];
 
   if ((option->help == MSG_HELP_SHORTCUT) && (*(option->value) == SHORTCUT_FAST_FORWARD))
@@ -2932,6 +2935,18 @@ static void get_timestamp_string(char *buffer, u16 msg_id, ScePspDateTime *msg_t
   Save Config Files
 -----------------------------------------------------------------------------*/
 
+// Until v1.1-b32 every game saved 333 MHz, that was the default, without anybody choosing
+// it. Now that is Auto. This number, that old versions ignore, tells the new values.
+#define CLOCK_CONFIG_CHOSEN 20
+
+static u32 read_clock_speed(u32 value)
+{
+  if (value == PSP_CLOCK_333)
+    return PSP_CLOCK_AUTO;
+
+  return value % 5;
+}
+
 static s32 save_game_config_file(void)
 {
   SceUID game_config_file;
@@ -2961,7 +2976,7 @@ static s32 save_game_config_file(void)
     file_options[2]  = option_screen_filter;
     file_options[3] = option_frameskip_type;
     file_options[4] = option_frameskip_value;
-    file_options[5] = option_clock_speed;
+    file_options[5] = option_clock_speed + CLOCK_CONFIG_CHOSEN;
     file_options[6]  = option_sound_volume;
 
     for (i = 0; i < 16; i++)
@@ -3010,7 +3025,7 @@ s32 save_config_file(void)
     file_options[3] = psp_fps_debug;
     file_options[4] = option_frameskip_type;
     file_options[5] = option_frameskip_value;
-    file_options[6] = option_clock_speed;
+    file_options[6] = option_clock_speed + CLOCK_CONFIG_CHOSEN;
     file_options[7]  = option_sound_volume;
     file_options[8]  = option_stack_optimize;
     file_options[9]  = option_boot_mode;
@@ -3095,7 +3110,7 @@ s32 load_game_config_file(void)
       // only if the user wants them to be of this game.
       option_frameskip_type  = file_options[3] % 4;  // Auto, Manual, Off, Smart
       option_frameskip_value = file_options[4];
-      option_clock_speed     = file_options[5] % 5;
+      option_clock_speed     = read_clock_speed(file_options[5]);
       option_sound_volume   = file_options[6] % 11;
 
       for (i = 0; i < 16; i++)
@@ -3127,7 +3142,7 @@ s32 load_game_config_file(void)
 
   option_frameskip_type = FRAMESKIP_SMART;
   option_frameskip_value = 3;
-  option_clock_speed = PSP_CLOCK_333;
+  option_clock_speed = PSP_CLOCK_AUTO;
 
   return -1;
 }
@@ -3243,7 +3258,7 @@ s32 load_config_file(void)
       psp_fps_debug       = file_options[3] % 2;
       option_frameskip_type  = file_options[4] % 4;  // Auto, Manual, Off, Smart
       option_frameskip_value = file_options[5];
-      option_clock_speed     = file_options[6] % 5;
+      option_clock_speed     = read_clock_speed(file_options[6]);
       option_sound_volume   = file_options[7] % 11;
       option_stack_optimize = file_options[8] % 2;
       option_boot_mode      = file_options[9] % 2;

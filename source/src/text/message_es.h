@@ -153,15 +153,28 @@
     [MSG_SPEED_FPS] = "Ver los FPS : %s",
     [MSG_SPEED_COMPATIBILITY] = "Tiempos exactos : %s",
     [MSG_SPEED_STACK] = "Pila rápida : %s",
-    [MSG_HELP_FRAMESKIP] = 
-      "Imágenes que no se dibujan, para no\n"
-      "perder velocidad. Smart y Auto saltan\n"
-      "solo si hace falta.",
+    [MSG_HELP_FRAMESKIP] =
+      "Salta imágenes solo si el juego va\n"
+      "lento, cuando el retraso ya ha pasado.",
+    [MSG_HELP_FRAMESKIP_MANUAL] =
+      "Salta siempre las que diga la opción\n"
+      "de debajo, aunque no haga falta.",
+    [MSG_HELP_FRAMESKIP_OFF] =
+      "Dibuja todas las imágenes. Un juego\n"
+      "pesado irá más lento.",
+    [MSG_HELP_FRAMESKIP_SMART] =
+      "Recomendado. Salta imágenes solo si el\n"
+      "juego va lento, justo antes de que se\n"
+      "note. Se ve más regular que Auto.",
     [MSG_HELP_FRAMESKIP_VALUE] = "Imágenes seguidas que se pueden\nsaltar.",
     [MSG_HELP_CLOCK] =
-      "333 MHz es lo más rápido. Auto lo baja\n"
-      "cuando al juego le sobra, para gastar\n"
-      "menos batería.",
+      "Siempre la misma velocidad. 333 MHz es\n"
+      "la más rápida y la que más batería\n"
+      "gasta.",
+    [MSG_HELP_CLOCK_AUTO] =
+      "Recomendado. Baja la velocidad de la\n"
+      "PSP cuando al juego le sobra, para\n"
+      "gastar menos batería.",
     [MSG_HELP_FPS] = "Imágenes por segundo, sobre el juego.",
     [MSG_HELP_COMPATIBILITY] = 
       "Para un juego que falle. Es más lento,\n"
@@ -192,8 +205,8 @@
       "Mantén SELECT y pulsa el botón\n"
       "mientras juegas.",
     [MSG_HELP_SHORTCUT_FAST] =
-      "Mantén SELECT y pulsa el botón mientras\n"
-      "juegas: velocidad 2x, 3x y normal.",
+      "Mantén SELECT y pulsa el botón al\n"
+      "jugar: velocidad 2x, 3x y normal.",
     [MSG_HELP_CONFIRM] = "El otro botón vuelve atrás.",
     [MSG_HELP_ASSIGN] = "Lo que hace este botón en el juego.",
     [MSG_PAD_UP] = "Arriba : %s",
