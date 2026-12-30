@@ -131,8 +131,9 @@ u32 solar_sensor_level = 0;
 #define GYRO_STICK_MAX (127 - GYRO_DEAD_ZONE)
 
 // Each unit of the sensor is 0.88 degrees per second in WarioWare Twisted. With the usual
-// sensitivity, 4, the stick turns at most 240 degrees per second.
-#define GYRO_RANGE     55
+// sensitivity, 4, the stick turns at most 240 degrees per second. The lowest one is half of
+// that, because some games need fast turns.
+#define GYRO_RANGE(sensitivity) ((275 * (4 + (s32)(sensitivity))) / 8)
 
 static void trigger_key(u32 key);
 
@@ -332,9 +333,15 @@ u32 update_input(void)
     else
       turn = (turn > 0) ? (turn - GYRO_DEAD_ZONE) : (turn + GYRO_DEAD_ZONE);
 
-    // Half of the way is a quarter of the speed, so the slow turns are easy to do
-    turn = (turn * ((turn < 0) ? -turn : turn)) / GYRO_STICK_MAX;
-    turn = (turn * GYRO_RANGE * (s32)(option_analog_sensitivity + 1)) / GYRO_STICK_MAX;
+    // Between a square and a cube: half of the way is a sixth of the speed, so the slow
+    // turns are easy to do
+    {
+      const s32 way = (turn < 0) ? -turn : turn;
+      const s32 slow = ((3 * GYRO_STICK_MAX) + (7 * way)) / 10;
+
+      turn = (((turn * way) / GYRO_STICK_MAX) * slow * GYRO_RANGE(option_analog_sensitivity)) /
+       (GYRO_STICK_MAX * GYRO_STICK_MAX);
+    }
 
     gyro_sensor = 0x700 + turn;
   }
