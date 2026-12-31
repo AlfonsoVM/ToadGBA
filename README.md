@@ -120,9 +120,10 @@ were doing. Do not attach games.
 
 ## Custom overlays
 
-1. Go to **[toadgba.onrender.com](https://toadgba.onrender.com)** and upload a 480 × 272
-   PNG, with the center transparent.
-2. Copy the `.ovl` file that you get to `/PSP/GAME/ToadGBA/overlays/`.
+1. Go to **[froggba.onrender.com](https://froggba.onrender.com)**, the converter of FrogGBA,
+   and upload a 480 × 272 PNG, with the center transparent.
+2. Copy the `.ovl` file that you get to `/PSP/GAME/ToadGBA/overlays/`. The website names the
+   folder of FrogGBA, but here it is this one.
 3. In the game, press HOME and choose it in *Overlay*.
 
 ## Is it safe to install?

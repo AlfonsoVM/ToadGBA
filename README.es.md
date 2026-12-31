@@ -124,9 +124,10 @@ No adjuntes juegos.
 
 ## Marcos propios
 
-1. Entra en **[toadgba.onrender.com](https://toadgba.onrender.com)** y sube un PNG de
-   480 × 272 con el centro transparente.
-2. Copia el archivo `.ovl` que te da en `/PSP/GAME/ToadGBA/overlays/`.
+1. Entra en **[froggba.onrender.com](https://froggba.onrender.com)**, el conversor de
+   FrogGBA, y sube un PNG de 480 × 272 con el centro transparente.
+2. Copia el archivo `.ovl` que te da en `/PSP/GAME/ToadGBA/overlays/`. La web indica la
+   carpeta de FrogGBA, pero aquí es esta.
 3. En el juego, pulsa HOME y elígelo en *Marco*.
 
 ## ¿Es seguro instalarlo?
