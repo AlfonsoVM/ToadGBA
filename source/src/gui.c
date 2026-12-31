@@ -216,6 +216,30 @@ static void overlay_offset_changed(void)
   }*/
 }
 
+// The memory card does not care about capital letters, and the same folder can have been
+// written in two ways: roms in dir.ini and ROMs in the card
+
+static u32 is_same_path(const char *a, const char *b)
+{
+  while (1)
+  {
+    while ((a[0] == '/') && (a[1] == '/'))
+      a++;
+
+    while ((b[0] == '/') && (b[1] == '/'))
+      b++;
+
+    if (tolower((u8)*a) != tolower((u8)*b))
+      return 0;
+
+    if (*a == 0)
+      return 1;
+
+    a++;
+    b++;
+  }
+}
+
 // Recent games tracking functions
 void load_recent_games(void) {
   char recent_games_file[MAX_PATH];
@@ -236,6 +260,16 @@ void load_recent_games(void) {
         line[len-1] = '\0';
       }
       
+      // The old versions could save the same game twice
+      int is_repeated = 0;
+      for (int i = 0; i < num_recent_games; i++) {
+        if (is_same_path(recent_games[i], line) != 0)
+          is_repeated = 1;
+      }
+
+      if (is_repeated != 0)
+        continue;
+
       // Copy to recent games array
       strcpy(recent_games[num_recent_games], line);
       num_recent_games++;
@@ -263,7 +297,7 @@ void add_recent_game(const char *game_path) {
   // Check if game already exists in recent list
   int existing_index = -1;
   for (int i = 0; i < num_recent_games; i++) {
-    if (strcmp(recent_games[i], game_path) == 0) {
+    if (is_same_path(recent_games[i], game_path) != 0) {
       existing_index = i;
       break;
     }
@@ -317,7 +351,7 @@ static u32 find_favorite_game(const char *path)
 
   for (i = 0; i < num_favorite_games; i++)
   {
-    if (strcmp(favorite_games[i], path) == 0)
+    if (is_same_path(favorite_games[i], path) != 0)
       break;
   }
 
@@ -392,12 +426,9 @@ static void save_favorite_games(void)
   scePowerUnlock(0);
 }
 
-// Returns if it is a favorite now
-
-static u32 change_favorite_game(const char *path)
+static void change_favorite_game(const char *path)
 {
   const u32 index = find_favorite_game(path);
-  u32 is_favorite = 0;
 
   if (index < num_favorite_games)
   {
@@ -406,11 +437,10 @@ static u32 change_favorite_game(const char *path)
   }
   else
   {
-    is_favorite = add_favorite_game(path);
+    add_favorite_game(path);
   }
 
   save_favorite_games();
-  return is_favorite;
 }
 
 u32 ALIGN_DATA gamepad_config_line_to_button[] =
@@ -1222,7 +1252,7 @@ s32 load_file(const char **wildcards, char *result, char *default_dir_name)
       // The folder that we come from, or something that is not the way back
       for (i = 0; (i < list->num) && (last_folder[0] != 0); i++)
       {
-        if ((list->entry[i].type == ENTRY_FOLDER) && (strcmp(list->entry[i].name, last_folder) == 0))
+        if ((list->entry[i].type == ENTRY_FOLDER) && (strcasecmp(list->entry[i].name, last_folder) == 0))
           selected = i;
       }
 
@@ -1401,7 +1431,10 @@ s32 load_file(const char **wildcards, char *result, char *default_dir_name)
         case CURSOR_FAVORITE:
           // It stays in the list, so that a mistake can be undone
           if ((is_rom != 0) && (list->num != 0) && (get_game_path(&list->entry[selected], path, game_path) != 0))
-            list->entry[selected].is_favorite = change_favorite_game(game_path);
+          {
+            change_favorite_game(game_path);
+            mark_favorite_games(list, path);
+          }
           break;
 
         case CURSOR_DEFAULT:
