@@ -21,6 +21,7 @@ sound, and many games that failed now work.
 - **Box art** in the game list. Put a PNG with the name of the game in the `Imgs` folder,
   that is created for you.
 - **No BIOS needed.** A free one is included, and yours is still used if you have it.
+  Thanks to [u/austinswagger](https://www.reddit.com/user/austinswagger/) for telling us that it existed.
 - **More speed.** Most of the drawing and the translation of the games has been reworked.
   On a PSP-3000, Golden Sun and Bruce Lee run much better than before.
 - **Checked game by game.** About one minute of 910 games was compared with the mGBA
@@ -98,6 +99,7 @@ imagen y sonido, y muchos juegos que fallaban ya funcionan.
 - **Carátulas** en la lista de juegos. Pon un PNG con el nombre del juego en la carpeta
   `Imgs`, que se crea sola.
 - **No hace falta la BIOS.** Se incluye una libre, y si tienes la tuya se sigue usando.
+  Gracias a [u/austinswagger](https://www.reddit.com/user/austinswagger/) por avisar de que existía.
 - **Más velocidad.** Se ha rehecho gran parte del dibujo y de la traducción de los juegos.
   En una PSP-3000, Golden Sun y Bruce Lee van mucho mejor que antes.
 - **Comprobado juego a juego.** Se ha comparado cerca de un minuto de 910 juegos con el
