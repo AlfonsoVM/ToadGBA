@@ -74,7 +74,9 @@ conservan. Mira [qué cambia al actualizar](RELEASE.md#al-actualizar-desde-la-v1
 ### Y además
 
 - Menú en **español e inglés**, con una explicación de cada opción.
-- **Carátulas** en la lista de juegos, y los últimos a los que has jugado.
+- **Carátulas** en la lista de juegos.
+- **Juegos recientes y favoritos**, cada uno en su pestaña. L y R cambian de pestaña, y el
+  triángulo añade un juego a tus favoritos o lo quita.
 - Reloj para juegos como Pokémon, **sensor de sol** para Boktai y **giroscopio** para
   WarioWare: Twisted! con el stick.
 - Trucos, capturas de pantalla y botones configurables.

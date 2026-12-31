@@ -134,7 +134,34 @@ void draw_menu_separator(u16 y)
   draw_box_fill(MENU_LIST_X + 4, y, MENU_LIST_X + MENU_LIST_WIDTH - 6, y, COLOR_PANEL);
 }
 
-void draw_menu_scroll_bar(u32 first, u32 rows, u32 total)
+// The lists that L and R change, over the first row
+
+void draw_menu_tabs(const char **names, u32 num, u32 selected)
+{
+  const u16 y = MENU_LIST_Y - 2;
+  u16 x = MENU_LIST_X + 17;
+  u32 i;
+
+  draw_box_fill(MENU_LIST_X, y - 1, MENU_LIST_X + 11, y + 12, COLOR_PANEL);
+  print_string("L", MENU_LIST_X + 3, y, COLOR_KEY, BG_NO_FILL);
+
+  for (i = 0; i < num; i++)
+  {
+    const u16 width = print_width(names[i]) * FONTWIDTH;
+
+    print_string(names[i], x, y, (i == selected) ? COLOR_TITLE : COLOR_DIM_TEXT, BG_NO_FILL);
+
+    if (i == selected)
+      draw_box_fill(x, y + 12, x + width - 1, y + 13, COLOR_ACCENT);
+
+    x += width + 14;
+  }
+
+  draw_box_fill(x - 9, y - 1, x + 2, y + 12, COLOR_PANEL);
+  print_string("R", x - 6, y, COLOR_KEY, BG_NO_FILL);
+}
+
+void draw_menu_scroll_bar(u16 y, u32 first, u32 rows, u32 total)
 {
   const u32 height = rows * MENU_ROW_HEIGHT;
   u32 bar;
@@ -148,8 +175,8 @@ void draw_menu_scroll_bar(u32 first, u32 rows, u32 total)
 
   first = ((height - bar) * first) / (total - rows);
 
-  draw_box_fill(226, MENU_LIST_Y - 1, 228, MENU_LIST_Y + height - 2, COLOR_PANEL);
-  draw_box_fill(226, MENU_LIST_Y - 1 + first, 228, MENU_LIST_Y - 2 + first + bar, COLOR_ACCENT);
+  draw_box_fill(226, y - 1, 228, y + height - 2, COLOR_PANEL);
+  draw_box_fill(226, y - 1 + first, 228, y - 2 + first + bar, COLOR_ACCENT);
 }
 
 void draw_menu_image(u16 *image)
