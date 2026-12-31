@@ -13,12 +13,11 @@ publica. Escribe los PR, issues y comentarios en español.
 
 ## Papeles
 
-- **Claude** programa: toma una tarea, abre el PR y corrige lo que señale la revisión.
-- **Gemini** revisa: busca errores en el PR y comenta. No edita la rama.
+- **Claude** programa: toma una tarea, abre el PR, lo comprueba y corrige los fallos.
 - **Alfonso** prueba en la PSP. Solo él aprueba el paso de `desarrollo` a `master`.
 
-Si las dos IA no coinciden tras dos rondas, dejad el PR abierto y explicad la duda
-a Alfonso en pocas líneas.
+Si hay una duda que no se puede resolver con pruebas, deja el PR abierto y explícasela a
+Alfonso en pocas líneas.
 
 ## Compilar
 
