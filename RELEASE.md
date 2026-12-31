@@ -2,8 +2,6 @@
 
 [English](#english) · [Español](#español)
 
-> **Draft / Borrador.** v1.1 is not published yet. / La v1.1 todavía no está publicada.
-
 ## English
 
 This is the biggest update of ToadGBA so far: a new menu, more speed, better picture and
