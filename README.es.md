@@ -1,0 +1,156 @@
+# ToadGBA
+
+[English](README.md) · **Español**
+
+![ToadGBA](source/res/ICON0.png)
+
+**Un emulador de Game Boy Advance para PSP**, con un menú claro, carátulas, buenos colores
+y opciones pensadas para jugar desde el primer momento. Es un fork de
+[FrogGBA](https://github.com/tzubertowski/FrogGBA), que viene de TempGBA y gpSP.
+
+**[Descargar la última versión](https://github.com/AlfonsoVM/ToadGBA/releases)** ·
+[Novedades](RELEASE.md#español)
+
+| | |
+|---|---|
+| ![Lista de juegos con carátula](documents/images/browser.png) | ![Menú principal](documents/images/menu.png) |
+| ![Opciones de imagen, cada una con su explicación](documents/images/picture.png) | ![Un juego a toda la altura](documents/images/game.png) |
+
+*Las imágenes son de ROMs de prueba hechas para esta página. ToadGBA no incluye ningún
+juego. El menú sale en inglés, pero también está en español.*
+
+## Instalación
+
+Necesitas una PSP con custom firmware (CFW), por ejemplo 6.61 LME, PRO-C2 o ARK-4.
+
+1. Crea la carpeta `/PSP/GAME/ToadGBA/` en la tarjeta de memoria.
+2. Copia dentro `EBOOT.PBP` y `ToadGBA.prx`.
+3. Abre **ToadGBA** desde *Juego → Memory Stick*.
+4. Pon tus juegos en `/PSP/GAME/ToadGBA/roms/`, o elige otra carpeta en
+   *Sistema → Carpetas*.
+
+**No hace falta la BIOS de la GBA.** ToadGBA incluye
+[una libre](https://github.com/Cult-of-GBA/BIOS). Si pones tu `gba_bios.bin` junto a
+`EBOOT.PBP`, se usa esa.
+
+**Para ponerlo en español:** *System → Language*.
+
+**¿Vas a actualizar?** Sustituye los dos archivos. Tus partidas, estados y opciones se
+conservan. Mira [qué cambia al actualizar](RELEASE.md#al-actualizar-desde-la-v1043).
+
+## Qué tiene
+
+### Imagen
+
+- **Tamaños:** toda la altura sin estirar ni recortar (el de fábrica), 150%, original,
+  estirado, 4:3, llenar, o cualquiera entre 50% y 200%.
+- **Filtros:** Sharp Bilinear, Bilinear y Suave.
+- **Rejilla** como la de la pantalla de la GBA, con tres intensidades.
+- **Perfiles de color** de la GBA, la GBA SP y la Game Boy Micro, además de brillo,
+  contraste, saturación, temperatura y RGB.
+- **Ajustes rápidos** que cambian todo esto de una vez.
+- **Mezclar imágenes** (frame blending): imita el retardo de la pantalla de la GBA y ayuda con las
+  transparencias. En Auto solo se activa si hace falta.
+- **Ajustes para un juego**, para que cada uno tenga su propia imagen.
+- **Luz de la pantalla** con más niveles que el botón de la PSP.
+- **Marcos** alrededor del juego.
+
+### Velocidad y batería
+
+- **Saltar imágenes** (frameskip) en Smart: solo lo hace si el juego va lento.
+- **Reloj de la CPU automático:** baja la velocidad de la PSP cuando al juego le sobra.
+- **Avance rápido** a 2x y 3x.
+
+### Guardado
+
+- Partidas en el formato `.sav` de siempre, también las que vienen de otros emuladores.
+- 10 estados por juego, con su imagen.
+- **Estado automático:** sigue donde dejaste el juego.
+- **Abrir el último juego** al arrancar ToadGBA.
+
+### Y además
+
+- Menú en **español e inglés**, con una explicación de cada opción.
+- **Carátulas** en la lista de juegos, y los últimos a los que has jugado.
+- Reloj para juegos como Pokémon, **sensor de sol** para Boktai y **giroscopio** para
+  WarioWare: Twisted! con el stick.
+- Trucos, capturas de pantalla y botones configurables.
+
+## Controles
+
+| Botón | Qué hace |
+|---|---|
+| HOME | Menú |
+| SELECT + △ | Avance rápido: 2x, 3x y normal |
+| SELECT + □ | Mostrar los FPS |
+| SELECT + arriba / abajo | Más o menos sol, solo en Boktai |
+
+Los atajos con SELECT se cambian o se quitan en *Controles → Atajos*, y el resto en
+*Controles → Botones*.
+
+## Carátulas
+
+Pon un PNG con el mismo nombre que el juego en la carpeta `Imgs`, que ToadGBA crea dentro
+de tu carpeta de juegos:
+
+```
+roms/Mi juego.gba
+roms/Imgs/Mi juego.png
+```
+
+El tamaño máximo es 2048 × 2048. Una imagen pequeña, de unos 480 × 320, aparece antes.
+
+## Preguntas
+
+**Un juego va lento. ¿Qué hago?** Deja *Saltar imágenes* en Smart. En *Imagen*, pon
+*Ajuste rápido* en "Más rápido". Si sigue lento, prueba el reloj de la CPU a 333 MHz en *Velocidad*.
+
+**¿Puedo usar archivos ZIP?** Sí, pero los `.gba` cargan antes. En una PSP-1000, un juego
+dentro de un ZIP no puede pasar de 8 MB. El mismo juego en `.gba` sí funciona.
+
+**¿En qué PSP funciona?** Está hecho para todas: 1000, 2000, 3000, Go y Street. De momento
+la v1.1 se ha probado en una PSP-3000 real, y en un emulador de PC como PSP-1000 y como
+PSP-3000. Si la pruebas en otro modelo,
+[cuéntanos cómo va](https://github.com/AlfonsoVM/ToadGBA/issues).
+
+**Algo falla.** [Abre un issue](https://github.com/AlfonsoVM/ToadGBA/issues) con el juego,
+el modelo de PSP, la versión de ToadGBA (sale abajo en el menú) y lo que estabas haciendo.
+No adjuntes juegos.
+
+## Marcos propios
+
+1. Entra en **[toadgba.onrender.com](https://toadgba.onrender.com)** y sube un PNG de
+   480 × 272 con el centro transparente.
+2. Copia el archivo `.ovl` que te da en `/PSP/GAME/ToadGBA/overlays/`.
+3. En el juego, pulsa HOME y elígelo en *Marco*.
+
+## Compilar
+
+Con Docker:
+
+```bash
+docker compose build
+docker compose run --rm psp-dev
+```
+
+Salen `build/EBOOT.PBP` y `build/ToadGBA.prx`. Hay más información, en inglés, en
+[BUILD_INSTRUCTIONS.md](BUILD_INSTRUCTIONS.md) y en las
+[notas técnicas](documents/technical-notes.md).
+
+## Gracias
+
+- **[gpSP](https://github.com/HACKERCHANNEL/gpsp)**, de *Exophase*: el emulador de GBA
+  original para PSP.
+- **[gpSP Kai](https://github.com/uofw/gpsp)**, de *takka*.
+- **[TempGBA](https://github.com/Nebuleon/TempGBA)**, de *Nebuleon*, *Normmatt* y
+  *BassAceGold*, y **TempGBA4PSP-mod**.
+- **[FrogGBA](https://github.com/tzubertowski/FrogGBA)**, de *tzubertowski*: los marcos,
+  los juegos recientes y buena parte de la base de ToadGBA.
+- **[BIOS de Cult-of-GBA](https://github.com/Cult-of-GBA/BIOS)**, de *DenSinH* y
+  *fleroviux* (licencia MIT).
+- *Pokefan531* y *hunterk*, por los perfiles de color de los shaders de libretro (dominio
+  público).
+- **[mGBA](https://mgba.io)**, de *endrift*: la referencia para comprobar que los juegos
+  se ven y suenan bien.
+
+ToadGBA es software libre con licencia [GPL](LICENSE).
