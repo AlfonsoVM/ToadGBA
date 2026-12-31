@@ -11,6 +11,7 @@ sound, and many games that failed now work.
 
 > **Made with AI.** All the code changes in this version were written by Claude, the AI of
 > Anthropic. AlfonsoVM chose what to do and tested it on a real PSP-3000.
+> [Is it safe?](README.md#is-it-safe-to-install) ·
 > [How it is made and checked](README.md#made-with-ai).
 
 ### The most important
@@ -87,6 +88,7 @@ imagen y sonido, y muchos juegos que fallaban ya funcionan.
 
 > **Hecho con IA.** Todos los cambios de código de esta versión los ha escrito Claude, la IA
 > de Anthropic. AlfonsoVM ha elegido qué hacer y lo ha probado en una PSP-3000 real.
+> [¿Es seguro?](README.es.md#es-seguro-instalarlo) ·
 > [Cómo se hace y se comprueba](README.es.md#hecho-con-ia).
 
 ### Lo más importante

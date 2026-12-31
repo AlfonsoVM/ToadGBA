@@ -9,7 +9,7 @@ y opciones pensadas para jugar desde el primer momento. Es un fork de
 [FrogGBA](https://github.com/tzubertowski/FrogGBA), que viene de TempGBA y gpSP.
 
 > **Hecho con IA.** El código lo escribe Claude y AlfonsoVM lo prueba en una PSP real.
-> [Cómo se hace y se comprueba](#hecho-con-ia).
+> [¿Es seguro?](#es-seguro-instalarlo) · [Cómo se hace y se comprueba](#hecho-con-ia).
 
 **[Descargar la última versión](https://github.com/AlfonsoVM/ToadGBA/releases)** ·
 [Novedades](RELEASE.md#español)
@@ -126,6 +126,48 @@ No adjuntes juegos.
    480 × 272 con el centro transparente.
 2. Copia el archivo `.ovl` que te da en `/PSP/GAME/ToadGBA/overlays/`.
 3. En el juego, pulsa HOME y elígelo en *Marco*.
+
+## ¿Es seguro instalarlo?
+
+**Sí. ToadGBA no cambia nada del sistema de la PSP.** Es un programa más dentro de la
+tarjeta de memoria, como un juego. No es un firmware ni instala nada en la consola.
+
+- **No toca la memoria interna de la PSP**, que es donde está el sistema. Estropear eso es
+  lo que puede dejar una consola inservible, y en ToadGBA no hay código que lo haga.
+- **No se conecta a internet.** No envía ni descarga nada.
+- **No fuerza la consola.** La velocidad máxima que usa es 333 MHz, la misma que Sony
+  permite a los juegos.
+- **Solo guarda lo suyo:** partidas, estados, opciones y capturas, en su carpeta, en
+  `/PICTURE` o en las carpetas que tú elijas.
+- **Se quita borrando su carpeta.** El sistema de la PSP queda como estaba.
+
+**¿Y si la IA se ha equivocado?** Puede haber fallos, como en cualquier programa. Lo normal
+es que un juego se vea mal, vaya lento o se quede colgado. Si se cuelga, mantén el botón de
+encendido hacia arriba hasta que la consola se apague, y vuelve a encenderla. Lo que sí
+podrías perder es el avance de una partida, así que **guarda una copia de tus `.sav`** antes
+de actualizar.
+
+**No hace falta que te fíes de estas palabras.** Todo el código está aquí. Cualquiera puede
+leerlo, comprobar lo que decimos y compilar su propia copia. Descarga ToadGBA solo desde
+[esta página](https://github.com/AlfonsoVM/ToadGBA/releases): las copias de otros sitios
+pueden estar modificadas.
+
+<details>
+<summary>Detalles para quien sepa programar</summary>
+
+- El código de ToadGBA no usa `flash0:`–`flash3:`, el registro del sistema, la NAND, la red
+  ni el Wi-Fi.
+- El programa compilado importa cuatro funciones de `sceNetInet` (cerrar, enviar, recibir y
+  leer el error). Las añade la librería C del SDK de PSP. No están las de crear ni abrir una
+  conexión, y ToadGBA no carga los módulos de red.
+- El emulador funciona en modo usuario. Incluye un solo módulo de kernel, `backlight.prx`,
+  que lee y cambia el brillo de la pantalla. Es corto, está en
+  [`source/prx/backlight`](source/prx/backlight) y se carga solo si eliges un nivel de luz.
+- Si pones a mano `ku_bridge.prx` o `exception.prx` en su carpeta, también los carga. No
+  vienen con ToadGBA ni hacen falta.
+- El reloj se cambia con la función oficial, entre 166 y 333 MHz.
+
+</details>
 
 ## Hecho con IA
 
