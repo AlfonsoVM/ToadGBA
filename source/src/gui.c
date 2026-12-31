@@ -19,239 +19,20 @@
  */
 
 #include "common.h"
+#include "menu_draw.h"
+#include "cover.h"
+#include "version.h"
 #include <pspiofilemgr.h>
 
 #define GPSP_CONFIG_FILENAME  "toadgba.cfg"
+#define FRAME_BLEND_CONFIG_ON 0x10
+#define FRAME_BLEND_CONFIG_AUTO 0x20
 #define GPSP_CONFIG_NUM       (34 + 16) // [0..33] options, [34..49] gamepad (moved: was buggy at 25+i overlapping brightness..grid)
 #define GPSP_GAME_CONFIG_NUM  (7 + 16)
 
-#define COLOR_BG            COLOR15( 8, 15, 12)  // Soft mint green background
-#define COLOR_ROM_INFO      COLOR15(18, 28, 22)  // Darker mint for ROM info
-#define COLOR_ACTIVE_ITEM   COLOR15(31, 31, 29)  // Soft cream white for active items
-#define COLOR_INACTIVE_ITEM COLOR15(12, 25, 18)  // Medium mint for inactive items
-
-#define COLOR_HELP_TEXT     COLOR15(20, 28, 22)  // Readable mint for help text
-#define COLOR_INACTIVE_DIR  COLOR15(15, 26, 20)  // Pastel mint for directories
-#define COLOR_SCROLL_BAR    COLOR15(10, 18, 14)  // Darker mint for scroll bar
-
-#define COLOR_BATT_NORMAL   COLOR_HELP_TEXT
-#define COLOR_BATT_LOW      COLOR15(28, 22, 8)   // Pastel amber for low battery
-#define COLOR_BATT_CHARG    COLOR15(16, 28, 18)  // Brighter mint for charging
-
-#define FILE_LIST_ROWS      (20)
-#define FILE_LIST_POS_X     (18)
-#define FILE_LIST_POS_Y     (16)
-#define DIR_LIST_POS_X      (360)
-#define PAGE_SCROLL_NUM     (10)
-
-#define MENU_LIST_POS_X     (18)
-
-#define SCREEN_IMAGE_POS_X  (228)
-#define SCREEN_IMAGE_POS_Y  (44)
-
-#define BATT_STATUS_POS_X   (PSP_SCREEN_WIDTH - (FONTWIDTH * 14))  // 396
-#define TIME_STATUS_POS_X   (BATT_STATUS_POS_X - (FONTWIDTH * 22)) // 264
-#define DIR_NAME_LENGTH     ((TIME_STATUS_POS_X / FONTWIDTH) - 2)  // 42
-
-// scroll bar
-#define SBAR_X1  (2)
-#define SBAR_X2  (12)
-#define SBAR_Y1  (16)
-#define SBAR_Y2  (255)
-
-#define SBAR_T   (SBAR_Y1 + 2)
-#define SBAR_B   (SBAR_Y2 - 2)
-#define SBAR_H   (SBAR_B - SBAR_T)
-#define SBAR_X1I (SBAR_X1 + 2)
-#define SBAR_X2I (SBAR_X2 - 2)
-#define SBAR_Y1I (SBAR_H * scroll_value[0] / num[0] + SBAR_T)
-#define SBAR_Y2I (SBAR_H * (scroll_value[0] + FILE_LIST_ROWS) / num[0] + SBAR_T)
-
-
-typedef enum
-{
-  NUMBER_SELECTION_OPTION = 0x01,
-  STRING_SELECTION_OPTION = 0x02,
-  SUBMENU_OPTION          = 0x04,
-  ACTION_OPTION           = 0x08
-} MENU_OPTION_TYPE_ENUM;
-
-struct _MenuType
-{
-  void (*init_function)(void);
-  void (*passive_function)(void);
-  struct _MenuOptionType *options;
-  u32 num_options;
-};
-
-struct _MenuOptionType
-{
-  void (*action_function)(void);
-  void (*passive_function)(void);
-  struct _MenuType *sub_menu;
-  const char *display_string;
-  void *options;
-  u32 *current_option;
-  u32 num_options;
-  u32 help_string;
-  u32 line_number;
-  MENU_OPTION_TYPE_ENUM option_type;
-};
-
-typedef struct _MenuOptionType MenuOptionType;
-typedef struct _MenuType MenuType;
-
-#define MAKE_MENU(name, init_function, passive_function)                      \
-  MenuType name##_menu =                                                      \
-  {                                                                           \
-    init_function,                                                            \
-    passive_function,                                                         \
-    name##_options,                                                           \
-    sizeof(name##_options) / sizeof(MenuOptionType)                           \
-  }                                                                           \
-
-#define GAMEPAD_CONFIG_OPTION(display_string, number)                         \
-{                                                                             \
-  NULL,                                                                       \
-  NULL,                                                                       \
-  NULL,                                                                       \
-  display_string,                                                             \
-  gamepad_config_buttons,                                                     \
-  gamepad_config_map + gamepad_config_line_to_button[number],                 \
-  sizeof(gamepad_config_buttons) / sizeof(gamepad_config_buttons[0]),         \
-  MSG_PAD_MENU_HELP_0,                                                        \
-  number,                                                                     \
-  STRING_SELECTION_OPTION                                                     \
-}                                                                             \
-
-#define ANALOG_CONFIG_OPTION(display_string, number)                          \
-{                                                                             \
-  NULL,                                                                       \
-  NULL,                                                                       \
-  NULL,                                                                       \
-  display_string,                                                             \
-  gamepad_config_buttons,                                                     \
-  gamepad_config_map + number + 12,                                           \
-  sizeof(gamepad_config_buttons) / sizeof(gamepad_config_buttons[0]),         \
-  MSG_PAD_MENU_HELP_0,                                                        \
-  number,                                                                     \
-  STRING_SELECTION_OPTION                                                     \
-}                                                                             \
-
-#define CHEAT_OPTION(number)                                                  \
-{                                                                             \
-  NULL,                                                                       \
-  NULL,                                                                       \
-  NULL,                                                                       \
-  cheat_format_str[number],                                                   \
-  enable_disable_options,                                                     \
-  &(cheats[number].cheat_active),                                             \
-  2,                                                                          \
-  MSG_CHEAT_MENU_HELP_0,                                                      \
-  (number) % 10,                                                              \
-  STRING_SELECTION_OPTION                                                     \
-}                                                                             \
-
-#define SAVESTATE_OPTION(number)                                              \
-{                                                                             \
-  menu_select_savestate,                                                      \
-  NULL,                                                                       \
-  NULL,                                                                       \
-  savestate_timestamps[number],                                               \
-  NULL,                                                                       \
-  &savestate_action,                                                          \
-  2,                                                                          \
-  MSG_STATE_MENU_HELP_0,                                                      \
-  number,                                                                     \
-  NUMBER_SELECTION_OPTION | ACTION_OPTION                                     \
-}                                                                             \
-
-#define ACTION_OPTION(action_function, passive_function, display_string, help_string, line_number) \
-{                                                                             \
-  action_function,                                                            \
-  passive_function,                                                           \
-  NULL,                                                                       \
-  display_string,                                                             \
-  NULL,                                                                       \
-  NULL,                                                                       \
-  0,                                                                          \
-  help_string,                                                                \
-  line_number,                                                                \
-  ACTION_OPTION                                                               \
-}                                                                             \
-
-#define SUBMENU_OPTION(sub_menu, display_string, help_string, line_number)    \
-{                                                                             \
-  NULL,                                                                       \
-  NULL,                                                                       \
-  sub_menu,                                                                   \
-  display_string,                                                             \
-  NULL,                                                                       \
-  NULL,                                                                       \
-  sizeof(sub_menu) / sizeof(MenuOptionType),                                  \
-  help_string,                                                                \
-  line_number,                                                                \
-  SUBMENU_OPTION                                                              \
-}                                                                             \
-
-#define ACTION_SUBMENU_OPTION(sub_menu, action_function, display_string, help_string, line_number) \
-{                                                                             \
-  action_function,                                                            \
-  NULL,                                                                       \
-  sub_menu,                                                                   \
-  display_string,                                                             \
-  NULL,                                                                       \
-  NULL,                                                                       \
-  sizeof(sub_menu) / sizeof(MenuOptionType),                                  \
-  help_string,                                                                \
-  line_number,                                                                \
-  SUBMENU_OPTION | ACTION_OPTION                                              \
-}                                                                             \
-
-#define SELECTION_OPTION(passive_function, display_string, options, option_ptr, num_options, help_string, line_number, type) \
-{                                                                             \
-  NULL,                                                                       \
-  passive_function,                                                           \
-  NULL,                                                                       \
-  display_string,                                                             \
-  options,                                                                    \
-  option_ptr,                                                                 \
-  num_options,                                                                \
-  help_string,                                                                \
-  line_number,                                                                \
-  type                                                                        \
-}                                                                             \
-
-#define ACTION_SELECTION_OPTION(action_function, passive_function, display_string, options, option_ptr, num_options, help_string, line_number, type) \
-{                                                                             \
-  action_function,                                                            \
-  passive_function,                                                           \
-  NULL,                                                                       \
-  display_string,                                                             \
-  options,                                                                    \
-  option_ptr,                                                                 \
-  num_options,                                                                \
-  help_string,                                                                \
-  line_number,                                                                \
-  type | ACTION_OPTION                                                        \
-}                                                                             \
-
-
-#define STRING_SELECTION_OPTION(passive_function, display_string, options, option_ptr, num_options, help_string, line_number) \
-  SELECTION_OPTION(passive_function, display_string, options, option_ptr, num_options, help_string, line_number, STRING_SELECTION_OPTION)
-
-#define NUMERIC_SELECTION_OPTION(passive_function, display_string, option_ptr, num_options, help_string, line_number) \
-  SELECTION_OPTION(passive_function, display_string, NULL, option_ptr, num_options, help_string, line_number, NUMBER_SELECTION_OPTION)
-
-#define STRING_SELECTION_ACTION_OPTION(action_function, passive_function, display_string, options, option_ptr, num_options, help_string, line_number) \
-  ACTION_SELECTION_OPTION(action_function, passive_function, display_string,  options, option_ptr, num_options, help_string, line_number, STRING_SELECTION_OPTION)
-
-#define NUMERIC_SELECTION_ACTION_OPTION(action_function, passive_function, display_string, option_ptr, num_options, help_string, line_number) \
-  ACTION_SELECTION_OPTION(action_function, passive_function, display_string,  NULL, option_ptr, num_options, help_string, line_number, NUMBER_SELECTION_OPTION)
-
-#define NUMERIC_SELECTION_ACTION_HIDE_OPTION(action_function, passive_function, display_string, option_ptr, num_options, help_string, line_number) \
-  ACTION_SELECTION_OPTION(action_function, passive_function, display_string, NULL, option_ptr, num_options, help_string, line_number, NUMBER_SELECTION_OPTION)
-
+#define COLOR_BATT_NORMAL   COLOR_TEXT
+#define COLOR_BATT_LOW      COLOR_ACCENT
+#define COLOR_BATT_CHARG    COLOR15(16, 28, 18)
 
 char dir_roms[MAX_PATH];
 char dir_save[MAX_PATH];
@@ -260,8 +41,6 @@ char dir_cfg[MAX_PATH];
 char dir_snap[MAX_PATH];
 char dir_cheat[MAX_PATH];//cheat
 char dir_overlay[MAX_PATH];//overlay
-
-static char dir_disp[5][80];
 
 u32 menu_cheat_page = 0;
 
@@ -281,48 +60,6 @@ static u32 overlays_scanned = 0; // Flag to track if we've already scanned
 #define MAX_RECENT_GAMES 5
 static char recent_games[MAX_RECENT_GAMES][MAX_PATH];
 static int num_recent_games = 0;
-static const char *recent_games_display[MAX_RECENT_GAMES];
-
-// Global yes/no options - needed for overlay menu
-static const char *global_yes_no_options[2];
-
-// Flag set by the language passive_function; consumed inside menu() where
-// local option arrays are in scope so on_language_change() can be called directly.
-static u8 language_change_pending = 0;
-
-void notify_language_change(void)
-{
-  language_change_pending = 1;
-}
-
-// Global menu structures for overlay - must be here to avoid scope issues  
-MenuOptionType overlay_options_global[5] = {
-  {NULL, NULL, NULL, NULL, NULL, NULL, 0, 0, 0, STRING_SELECTION_OPTION},
-  {NULL, NULL, NULL, NULL, NULL, NULL, 0, 0, 0, STRING_SELECTION_OPTION}, 
-  {NULL, NULL, NULL, NULL, NULL, NULL, 0, 0, 0, NUMBER_SELECTION_OPTION},
-  {NULL, NULL, NULL, NULL, NULL, NULL, 0, 0, 0, NUMBER_SELECTION_OPTION},
-  {NULL, NULL, NULL, NULL, NULL, NULL, 0, 0, 0, SUBMENU_OPTION}
-};
-
-MenuType overlay_menu_global = {
-  NULL, // init_function - will be set later
-  NULL, // passive_function  
-  overlay_options_global,
-  5
-};
-
-// Saving options submenu
-MenuOptionType saving_options_global[2] = {
-  STRING_SELECTION_OPTION(NULL, "Resume last game: %s", global_yes_no_options, &option_resume_on_boot, 2, 0, 0),
-  STRING_SELECTION_OPTION(NULL, "Auto save/load state: %s", global_yes_no_options, &option_auto_save_state, 2, 0, 1),
-};
-
-MenuType saving_menu_global = {
-  NULL, // init_function
-  NULL, // passive_function  
-  saving_options_global,
-  2
-};
 
 // Initialize overlays at emulator boot - called from main.c
 void init_overlays_at_boot(void)
@@ -405,8 +142,6 @@ void init_overlays_at_boot(void)
     option_overlay_selected = 0;
   }
   
-  // Update the menu structure with the actual number of overlays found
-  overlay_options_global[0].num_options = num_overlays;
 }
 
 // Forward declaration
@@ -481,51 +216,28 @@ static void overlay_offset_changed(void)
   }*/
 }
 
-// This function is no longer needed - arrays are initialized at compile time
+// The memory card does not care about capital letters, and the same folder can have been
+// written in two ways: roms in dir.ini and ROMs in the card
 
-// Initialize overlay menu structure - to be called when we have MSG available
-static void init_overlay_menu_late(void) {
-    /*FILE *debug_log = fopen("toadgba_debug.log", "a");
-    if (debug_log) {
-        fprintf(debug_log, "init_overlay_menu_late: Setting up overlay menu callbacks\n");
-        fclose(debug_log);
-    }*/
-    // Set up the overlay menu options with proper MSG references
-    overlay_options_global[0].display_string = MSG[MSG_OVERLAY_MENU_0];
-    overlay_options_global[0].options = (void*)overlay_name_options;
-    overlay_options_global[0].current_option = &option_overlay_selected;
-    overlay_options_global[0].num_options = MAX_OVERLAYS;
-    overlay_options_global[0].help_string = MSG_OVERLAY_MENU_HELP_0;
-    overlay_options_global[0].line_number = 0;
-    overlay_options_global[0].passive_function = overlay_changed;
-    
-    overlay_options_global[1].display_string = MSG[MSG_OVERLAY_MENU_1];
-    overlay_options_global[1].current_option = &option_overlay_enabled;
-    overlay_options_global[1].num_options = 2;
-    overlay_options_global[1].help_string = MSG_OVERLAY_MENU_HELP_1;
-    overlay_options_global[1].line_number = 1;
-    overlay_options_global[1].passive_function = overlay_enabled_changed;
-    
-    overlay_options_global[2].display_string = MSG[MSG_OVERLAY_MENU_2];
-    overlay_options_global[2].current_option = &option_overlay_offset_x;
-    overlay_options_global[2].num_options = 241; // 0-240
-    overlay_options_global[2].help_string = MSG_OVERLAY_MENU_HELP_2;
-    overlay_options_global[2].line_number = 2;
-    overlay_options_global[2].passive_function = overlay_offset_changed;
-    
-    overlay_options_global[3].display_string = MSG[MSG_OVERLAY_MENU_3];
-    overlay_options_global[3].current_option = &option_overlay_offset_y;
-    overlay_options_global[3].num_options = 113; // 0-112
-    overlay_options_global[3].help_string = MSG_OVERLAY_MENU_HELP_3;
-    overlay_options_global[3].line_number = 3;
-    overlay_options_global[3].passive_function = overlay_offset_changed;
-    
-    overlay_options_global[4].display_string = MSG[MSG_OVERLAY_MENU_4];
-    overlay_options_global[4].help_string = MSG_OVERLAY_MENU_HELP_4;
-    overlay_options_global[4].line_number = 4;
-    
-    // No init function needed - we scan at startup
-    overlay_menu_global.init_function = NULL;
+static u32 is_same_path(const char *a, const char *b)
+{
+  while (1)
+  {
+    while ((a[0] == '/') && (a[1] == '/'))
+      a++;
+
+    while ((b[0] == '/') && (b[1] == '/'))
+      b++;
+
+    if (tolower((u8)*a) != tolower((u8)*b))
+      return 0;
+
+    if (*a == 0)
+      return 1;
+
+    a++;
+    b++;
+  }
 }
 
 // Recent games tracking functions
@@ -533,10 +245,8 @@ void load_recent_games(void) {
   char recent_games_file[MAX_PATH];
   sprintf(recent_games_file, "%stoadgba_recent.txt", dir_cfg);
   
-  // Initialize display array
   for (int i = 0; i < MAX_RECENT_GAMES; i++) {
     recent_games[i][0] = '\0';
-    recent_games_display[i] = NULL;
   }
   num_recent_games = 0;
   
@@ -550,9 +260,18 @@ void load_recent_games(void) {
         line[len-1] = '\0';
       }
       
+      // The old versions could save the same game twice
+      int is_repeated = 0;
+      for (int i = 0; i < num_recent_games; i++) {
+        if (is_same_path(recent_games[i], line) != 0)
+          is_repeated = 1;
+      }
+
+      if (is_repeated != 0)
+        continue;
+
       // Copy to recent games array
       strcpy(recent_games[num_recent_games], line);
-      recent_games_display[num_recent_games] = recent_games[num_recent_games];
       num_recent_games++;
     }
     fclose(file);
@@ -578,7 +297,7 @@ void add_recent_game(const char *game_path) {
   // Check if game already exists in recent list
   int existing_index = -1;
   for (int i = 0; i < num_recent_games; i++) {
-    if (strcmp(recent_games[i], game_path) == 0) {
+    if (is_same_path(recent_games[i], game_path) != 0) {
       existing_index = i;
       break;
     }
@@ -612,18 +331,117 @@ void add_recent_game(const char *game_path) {
     }
   }
   
-  // Update display pointers
-  for (int i = 0; i < num_recent_games; i++) {
-    recent_games_display[i] = recent_games[i];
-  }
   
   save_recent_games();
 }
 
-const char *optimization_level_options[] =
+/*-----------------------------------------------------------------------------
+  Favorite games: the paths that the user has marked, one in each line
+-----------------------------------------------------------------------------*/
+
+#define MAX_FAVORITE_GAMES 200
+#define FAVORITES_FILENAME "toadgba_favorites.txt"
+
+static char *favorite_games[MAX_FAVORITE_GAMES];
+static u32 num_favorite_games = 0;
+
+static u32 find_favorite_game(const char *path)
 {
-  "Maximum Accuracy", "Safe Optimizations", "Moderate Performance", "Maximum Performance"
-};
+  u32 i;
+
+  for (i = 0; i < num_favorite_games; i++)
+  {
+    if (is_same_path(favorite_games[i], path) != 0)
+      break;
+  }
+
+  return i;
+}
+
+static u32 is_favorite_game(const char *path)
+{
+  return find_favorite_game(path) < num_favorite_games;
+}
+
+static u32 add_favorite_game(const char *path)
+{
+  char *copy;
+
+  if ((path[0] == 0) || (num_favorite_games == MAX_FAVORITE_GAMES) || (is_favorite_game(path) != 0))
+    return 0;
+
+  copy = (char *)malloc(strlen(path) + 1);
+
+  if (copy == NULL)
+    return 0;
+
+  strcpy(copy, path);
+  favorite_games[num_favorite_games++] = copy;
+  return 1;
+}
+
+static void load_favorite_games(void)
+{
+  static u32 is_loaded = 0;
+  char line[MAX_PATH];
+  FILE *file;
+
+  if (is_loaded != 0)
+    return;
+
+  is_loaded = 1;
+  sprintf(line, "%s" FAVORITES_FILENAME, dir_cfg);
+  file = fopen(line, "r");
+
+  if (file == NULL)
+    return;
+
+  while (fgets(line, sizeof(line), file) != NULL)
+  {
+    line[strcspn(line, "\r\n")] = 0;
+    add_favorite_game(line);
+  }
+
+  fclose(file);
+}
+
+static void save_favorite_games(void)
+{
+  char path[MAX_PATH];
+  FILE *file;
+  u32 i;
+
+  sprintf(path, "%s" FAVORITES_FILENAME, dir_cfg);
+  scePowerLock(0);
+  file = fopen(path, "w");
+
+  if (file != NULL)
+  {
+    for (i = 0; i < num_favorite_games; i++)
+      fprintf(file, "%s\n", favorite_games[i]);
+
+    fclose(file);
+  }
+
+  scePowerUnlock(0);
+}
+
+static void change_favorite_game(const char *path)
+{
+  const u32 index = find_favorite_game(path);
+
+  if (index < num_favorite_games)
+  {
+    free(favorite_games[index]);
+    favorite_games[index] = favorite_games[--num_favorite_games];
+  }
+  else
+  {
+    add_favorite_game(path);
+  }
+
+  save_favorite_games();
+}
 
 u32 ALIGN_DATA gamepad_config_line_to_button[] =
 {
@@ -646,12 +464,9 @@ u32 savestate_slot = 0;
 
 void _flush_cache(void);
 
-static int sort_function(const void *dest_str_ptr, const void *src_str_ptr);
-
 static s32 save_game_config_file(void);
 
 static void update_status_string(char *time_str, char *batt_str, u16 *color_batt);
-static void update_status_string_gbk(char *time_str, char *batt_str, u16 *color_batt);
 static void get_timestamp_string(char *buffer, u16 msg_id, ScePspDateTime *msg_time, int day_of_week);
 
 static void get_savestate_info(char *filename, u16 *snapshot, char *timestamp);
@@ -667,562 +482,945 @@ void _flush_cache(void)
 }
 
 
-static int sort_function(const void *dest_str_ptr, const void *src_str_ptr)
+static s32 save_picture_config_file(void);
+static void save_game_picture(void);
+static void load_game_picture(void);
+
+/*-----------------------------------------------------------------------------
+  File browser
+-----------------------------------------------------------------------------*/
+
+typedef enum
 {
-  char *dest_str = *((char **)dest_str_ptr);
-  char *src_str  = *((char **)src_str_ptr);
+  ENTRY_GAME,     // of the recent ones or the favorites
+  ENTRY_PARENT,
+  ENTRY_FOLDER,
+  ENTRY_FILE
+} FILE_ENTRY_TYPE;
 
-  if (src_str[0] == '.')
-    return 1;
+typedef struct
+{
+  char *name;     // the whole path if it is ENTRY_GAME
+  u32 size;
+  u32 is_favorite;
+  FILE_ENTRY_TYPE type;
+} FileEntry;
 
-  if (dest_str[0] == '.')
-    return -1;
+typedef struct
+{
+  FileEntry *entry;
+  u32 num;
+  u32 allocated;
+} FileList;
 
-  if ((isalpha((int)src_str[0]) != 0) || (isalpha((int)dest_str[0]) != 0))
-    return strcasecmp(dest_str, src_str);
+typedef enum
+{
+  TAB_GAMES,
+  TAB_RECENT,
+  TAB_FAVORITES,
+  BROWSER_TABS
+} BROWSER_TAB;
 
-  return strcmp(dest_str, src_str);
+// The last one that was used
+static u32 browser_tab = TAB_GAMES;
+
+static s32 save_picture_config_file(void);
+
+#define BROWSER_ROWS 17
+#define BROWSER_ROWS_WITH_TABS 16
+#define COVER_IDLE_FRAMES 5
+#define COVER_FOLDER "Imgs"
+
+static void add_file_entry(FileList *list, const char *name, u32 size, FILE_ENTRY_TYPE type)
+{
+  FileEntry *entry;
+
+  if (list->num == list->allocated)
+  {
+    entry = (FileEntry *)realloc(list->entry, sizeof(FileEntry) * (list->allocated + 64));
+
+    // Better a list with a part of the files than no list
+    if (entry == NULL)
+      return;
+
+    list->entry = entry;
+    list->allocated += 64;
+  }
+
+  entry = &list->entry[list->num];
+  entry->name = (char *)malloc(strlen(name) + 1);
+
+  if (entry->name == NULL)
+    return;
+
+  strcpy(entry->name, name);
+  entry->size = size;
+  entry->is_favorite = 0;
+  entry->type = type;
+  list->num++;
 }
 
-s32 load_file(const char **wildcards, char *result, char *default_dir_name)
+static void free_file_list(FileList *list)
 {
-  char current_dir_name[MAX_PATH];
-  char current_dir_short[81];
-  u32  current_dir_length;
-
-  SceUID current_dir;
-  SceIoDirent current_file;
-
-  u32 total_file_names_allocated;
-  u32 total_dir_names_allocated;
-  char **file_list;
-  char **dir_list;
-  char *ext_pos;
-
-  #define FILE_LIST (0)
-  #define DIR_LIST  (1)
-
-  u32 column;
-  u32 num[2];
-  u32 selection[2];
-  u32 scroll_value[2];
-  u32 in_scroll[2];
-
-  u32 current_file_number, current_dir_number;
-  u16 current_line_color;
-
   u32 i;
-  s32 return_value = 1;
-  s32 repeat;
 
-  GUI_ACTION_TYPE gui_action;
+  for (i = 0; i < list->num; i++)
+    free(list->entry[i].name);
 
-  char time_str[40];
-  char batt_str[40];
-  u16 color_batt_life = COLOR_BATT_NORMAL;
-  u32 counter = 0;
+  free(list->entry);
+  memset(list, 0, sizeof(FileList));
+}
 
-  auto void filelist_term(void);
-  auto void malloc_error(void);
+static int sort_file_entries(const void *a, const void *b)
+{
+  const FileEntry *entry_a = (const FileEntry *)a;
+  const FileEntry *entry_b = (const FileEntry *)b;
 
+  if (entry_a->type != entry_b->type)
+    return (int)entry_a->type - (int)entry_b->type;
 
-  void filelist_term(void)
+  return strcasecmp(entry_a->name, entry_b->name);
+}
+
+static u32 is_root_directory(const char *path)
+{
+  const char *root = strstr(path, ":/");
+
+  return (root == NULL) || (strlen(root) == 2);
+}
+
+// path ends in '/'
+
+static void get_last_folder(const char *path, char *folder)
+{
+  const u32 length = strlen(path) - 1;
+  u32 start = length;
+
+  while ((start > 0) && (path[start - 1] != '/'))
+    start--;
+
+  if ((length - start) < MAX_FILE)
   {
-    for (i = 0; i < num[FILE_LIST]; i++)
+    memcpy(folder, path + start, length - start);
+    folder[length - start] = 0;
+  }
+}
+
+// Read the current directory. Returns -1 if it is not possible.
+
+static s32 read_file_list(FileList *list, const char *path, const char **wildcards, u32 is_rom)
+{
+  SceIoDirent file;
+  SceUID directory;
+  u32 i;
+
+  if (is_root_directory(path) == 0)
+    add_file_entry(list, "..", 0, ENTRY_PARENT);
+
+  scePowerLock(0);
+  directory = sceIoDopen(path);
+
+  if (!FILE_CHECK_VALID(directory))
+  {
+    scePowerUnlock(0);
+    return -1;
+  }
+
+  memset(&file, 0, sizeof(file));
+
+  while (sceIoDread(directory, &file) > 0)
+  {
+    const char *ext = strrchr(file.d_name, '.');
+
+    if (file.d_name[0] == '.')
+      continue;
+
+    if (FIO_S_ISDIR(file.d_stat.st_mode) != 0)
     {
-      free(file_list[i]);
+      // The covers are not for playing
+      if ((is_rom == 0) || (strcasecmp(file.d_name, COVER_FOLDER) != 0))
+        add_file_entry(list, file.d_name, 0, ENTRY_FOLDER);
     }
-
-    free(file_list);
-
-    for (i = 0; i < num[DIR_LIST]; i++)
+    else if (ext != NULL)
     {
-      free(dir_list[i]);
-    }
-
-    free(dir_list);
-  }
-
-  void malloc_error(void)
-  {
-    clear_screen(COLOR32_BLACK);
-    error_msg(MSG[MSG_ERR_MALLOC], CONFIRMATION_QUIT);
-    quit();
-  }
-
-  #define CHECK_MEM_ALLOCATE(mem_block)                                       \
-  {                                                                           \
-    if (mem_block == NULL)                                                    \
-      malloc_error();                                                         \
-  }                                                                           \
-
-
-  if (default_dir_name != NULL)
-  {
-    chdir(default_dir_name);
-  }
-
-  while (return_value == 1)
-  {
-    column = FILE_LIST;
-
-    selection[FILE_LIST]    = 0;
-    scroll_value[FILE_LIST] = 0;
-    in_scroll[FILE_LIST]    = 0;
-
-    selection[DIR_LIST]     = 0;
-    scroll_value[DIR_LIST]  = 0;
-    in_scroll[DIR_LIST]     = 0;
-
-    memset(&current_file, 0, sizeof(current_file));
-
-    total_file_names_allocated = 32;
-    total_dir_names_allocated  = 32;
-
-    file_list = (char **)safe_malloc(sizeof(char *) * total_file_names_allocated);
-    dir_list  = (char **)safe_malloc(sizeof(char *) * total_dir_names_allocated);
-
-    memset(file_list, 0, sizeof(char *) * total_file_names_allocated);
-    memset(dir_list,  0, sizeof(char *) * total_dir_names_allocated);
-
-    num[FILE_LIST] = 0;
-    num[DIR_LIST]  = 0;
-
-    // Add recent games to the file list first (with "★ " prefix)
-    // Only show recent games when browsing for ROM files (based on file extension)
-    int is_rom_browsing = 0;
-    int is_dir_mode = (!wildcards || !wildcards[0]);
-    if (wildcards && wildcards[0]) {
-      // Check if we're looking for ROM extensions
-      for (int w = 0; wildcards[w]; w++) {
-        if (strstr(wildcards[w], ".gba") || strstr(wildcards[w], ".zip") || 
-            strstr(wildcards[w], ".GBA") || strstr(wildcards[w], ".ZIP")) {
-          is_rom_browsing = 1;
+      for (i = 0; wildcards[i] != NULL; i++)
+      {
+        if (strcasecmp(ext, wildcards[i]) == 0)
+        {
+          add_file_entry(list, file.d_name, (u32)file.d_stat.st_size, ENTRY_FILE);
           break;
         }
       }
     }
-    
-    if (num_recent_games > 0 && is_rom_browsing) {
-      // Add separator
-      file_list[num[FILE_LIST]] = (char *)safe_malloc(strlen("--- Recent Games ---") + 1);
-      sprintf(file_list[num[FILE_LIST]], "--- Recent Games ---");
-      num[FILE_LIST]++;
-      
-      // Add recent games
-      for (i = 0; i < num_recent_games && i < 5; i++) {
-        // Extract just the filename from the full path for display
-        char *filename = strrchr(recent_games[i], '/');
-        if (filename) {
-          filename++; // Skip the '/'
-        } else {
-          filename = recent_games[i];
-        }
-        
-        // Allocate space for "> " prefix + filename
-        file_list[num[FILE_LIST]] = (char *)safe_malloc(strlen(filename) + 3);
-        sprintf(file_list[num[FILE_LIST]], "> %s", filename);
-        num[FILE_LIST]++;
-        
-        // Reallocate if needed
-        if (num[FILE_LIST] == total_file_names_allocated) {
-          file_list = (char **)realloc(file_list, sizeof(char *) * (total_file_names_allocated << 1));
-          CHECK_MEM_ALLOCATE(file_list);
-          memset(file_list + total_file_names_allocated, 0, sizeof(char *) * total_file_names_allocated);
-          total_file_names_allocated <<= 1;
-        }
-      }
-      
-      // Add separator after recent games
-      file_list[num[FILE_LIST]] = (char *)safe_malloc(strlen("--- All Games ---") + 1);
-      sprintf(file_list[num[FILE_LIST]], "--- All Games ---");
-      num[FILE_LIST]++;
-    }
+  }
 
-    getcwd(current_dir_name, MAX_PATH);
-    strcat(current_dir_name, "/");
+  sceIoDclose(directory);
+  scePowerUnlock(0);
 
-    if (strlen(strstr(current_dir_name, ":/")) != 2)
+  qsort(list->entry, list->num, sizeof(FileEntry), sort_file_entries);
+  return 0;
+}
+
+static int sort_games_by_name(const void *a, const void *b)
+{
+  const char *name_a = strrchr(((const FileEntry *)a)->name, '/');
+  const char *name_b = strrchr(((const FileEntry *)b)->name, '/');
+
+  if ((name_a == NULL) || (name_b == NULL))
+    return 0;
+
+  return strcasecmp(name_a, name_b);
+}
+
+static void read_game_list(FileList *list, u32 tab)
+{
+  u32 i;
+
+  free_file_list(list);
+
+  if (tab == TAB_RECENT)
+  {
+    for (i = 0; i < num_recent_games; i++)
+      add_file_entry(list, recent_games[i], 0, ENTRY_GAME);
+  }
+  else
+  {
+    for (i = 0; i < num_favorite_games; i++)
+      add_file_entry(list, favorite_games[i], 0, ENTRY_GAME);
+
+    qsort(list->entry, list->num, sizeof(FileEntry), sort_games_by_name);
+  }
+}
+
+// The whole path of a game. Returns 0 if the entry is not one.
+
+static u32 get_game_path(const FileEntry *entry, const char *folder, char *path)
+{
+  if (entry->type == ENTRY_GAME)
+    folder = "";
+  else if (entry->type != ENTRY_FILE)
+    return 0;
+
+  return snprintf(path, MAX_PATH, "%s%s", folder, entry->name) < MAX_PATH;
+}
+
+static void mark_favorite_games(FileList *list, const char *folder)
+{
+  char path[MAX_PATH];
+  u32 i;
+
+  for (i = 0; (i < list->num); i++)
+    list->entry[i].is_favorite = (num_favorite_games != 0) &&
+     (get_game_path(&list->entry[i], folder, path) != 0) && (is_favorite_game(path) != 0);
+}
+
+static void remove_recent_game(u32 index)
+{
+  for (; (index + 1) < num_recent_games; index++)
+    strcpy(recent_games[index], recent_games[index + 1]);
+
+  recent_games[--num_recent_games][0] = '\0';
+  save_recent_games();
+}
+
+static u32 file_exists(const char *path)
+{
+  SceIoStat status;
+
+  memset(&status, 0, sizeof(status));
+  return sceIoGetstat(path, &status) >= 0;
+}
+
+// What is known about a file, for the panel
+
+static void get_file_info(const FileEntry *entry, u32 is_rom, char *title, char *text)
+{
+  const char *name = strrchr(entry->name, '/');
+  char path[MAX_PATH];
+  SceIoStat status;
+  u32 size = entry->size;
+  u32 length;
+
+  name = (name != NULL) ? (name + 1) : entry->name;
+  length = strlen(name);
+  title[0] = text[0] = 0;
+
+  if (entry->type == ENTRY_PARENT)
+  {
+    strcpy(title, MSG[MSG_BROWSER_PARENT]);
+    return;
+  }
+
+  if ((is_rom != 0) && (entry->type != ENTRY_FOLDER) && (strrchr(name, '.') != NULL))
+    length = strrchr(name, '.') - name;
+
+  // The end of a long name goes to the next line
+  snprintf(title, 39, "%.*s", (int)length, name);
+
+  if (length > 38)
+    snprintf(text, 41, "%.*s\n", (int)((length > 76) ? 38 : (length - 38)), name + 38);
+
+  if (entry->type == ENTRY_FOLDER)
+  {
+    strcat(text, MSG[MSG_BROWSER_FOLDER]);
+    return;
+  }
+
+  // Only the path is known
+  if (entry->type == ENTRY_GAME)
+  {
+    memset(&status, 0, sizeof(status));
+
+    if (sceIoGetstat(entry->name, &status) < 0)
     {
-      dir_list[num[DIR_LIST]] = (char *)safe_malloc(strlen("..") + 1);
-
-      sprintf(dir_list[num[DIR_LIST]], "%s", "..");
-      num[DIR_LIST]++;
+      strcat(text, MSG[MSG_BROWSER_MISSING]);
+      return;
     }
 
-    scePowerLock(0);
-    current_dir = sceIoDopen(current_dir_name);
+    size = (u32)status.st_size;
+  }
 
-    if (!FILE_CHECK_VALID(current_dir)) {
-      scePowerUnlock(0);
-      return_value = -1;
+  if (size != 0)
+  {
+    char size_text[24];
+
+    if (size >= (1024 * 1024))
+      snprintf(size_text, sizeof(size_text), "%d MB", (int)((size + (512 * 1024)) >> 20));
+    else
+      snprintf(size_text, sizeof(size_text), "%d KB", (int)((size + 1023) >> 10));
+
+    strcat(text, size_text);
+    strcat(text, "\n");
+  }
+
+  if (is_rom != 0)
+  {
+    snprintf(path, sizeof(path), "%s%.*s.sav", dir_save, (int)length, name);
+    strcat(text, MSG[(file_exists(path) != 0) ? MSG_BROWSER_SAVED : MSG_BROWSER_NOT_SAVED]);
+  }
+}
+
+// So that nobody has to know its name
+
+void create_cover_folder(void)
+{
+  char path[MAX_PATH + 8];
+
+  sprintf(path, "%s" COVER_FOLDER, dir_roms);
+
+  // It does nothing if the folder is there already
+  sceIoMkdir(path, 0777);
+}
+
+// The cover of a game: name.png, in the folder Imgs that is next to it, next to the game
+// itself, or in the Imgs of the main folder of games. The game can be a path or a file of
+// the current directory.
+
+static u32 load_cover(const char *game, u16 *screen, u32 (*must_stop)(void))
+{
+  u32 result;
+  const char *name = strrchr(game, '/');
+  const char *ext = strrchr(game, '.');
+  char path[MAX_PATH];
+  u32 folder_length;
+  u32 name_length;
+
+  name = (name != NULL) ? (name + 1) : game;
+  folder_length = name - game;
+  name_length = (ext > name) ? (u32)(ext - name) : strlen(name);
+
+  if ((folder_length + name_length + 10) > MAX_PATH)
+    return 0;
+
+  sprintf(path, "%.*s" COVER_FOLDER "/%.*s.png", (int)folder_length, game, (int)name_length, name);
+
+  result = load_png_image(path, screen, COLOR_BG, must_stop);
+
+  if (result != 0)
+    return result;
+
+  sprintf(path, "%.*s.png", (int)(folder_length + name_length), game);
+  result = load_png_image(path, screen, COLOR_BG, must_stop);
+
+  if ((result != 0) || ((strlen(dir_roms) + name_length + 10) > MAX_PATH))
+    return result;
+
+  sprintf(path, "%s" COVER_FOLDER "/%.*s.png", dir_roms, (int)name_length, name);
+  return load_png_image(path, screen, COLOR_BG, must_stop);
+}
+
+// The covers of the last games, and of the ones next to the selected one, that are loaded
+// when nothing else is happening so they are ready before they are needed.
+
+#define MAX_COVERS 5
+#define COVER_FREE_MEMORY (256 * 1024)
+
+typedef enum
+{
+  COVER_EMPTY,
+  COVER_LOADED,
+  COVER_MISSING
+} COVER_STATE_TYPE;
+
+typedef struct
+{
+  u16 *screen;
+  u32 index;              // in the list
+  COVER_STATE_TYPE state;
+} CoverSlot;
+
+static u32 cover_buttons;
+
+// Stop loading if a button is pressed, or the list would not move until the end
+
+static u32 is_new_button_pressed(void)
+{
+  SceCtrlData ctrl_data;
+
+  sceCtrlPeekBufferPositive(&ctrl_data, 1);
+
+  // The state of the memory stick and others are not buttons
+  return ((ctrl_data.Buttons & 0xFFFF) & ~cover_buttons) != 0;
+}
+
+static u32 init_covers(CoverSlot *cover)
+{
+  u32 count;
+
+  for (count = 0; count < MAX_COVERS; count++)
+  {
+    void *test = NULL;
+
+    cover[count].screen = (u16 *)malloc(GBA_SCREEN_SIZE);
+    cover[count].state = COVER_EMPTY;
+
+    // One is enough if there is not much memory
+    if ((cover[count].screen != NULL) && (count != 0))
+      test = malloc(COVER_FREE_MEMORY);
+
+    if ((cover[count].screen == NULL) || ((count != 0) && (test == NULL)))
+    {
+      free(cover[count].screen);
+      cover[count].screen = NULL;
       break;
     }
 
-    while (sceIoDread(current_dir, &current_file) > 0)
+    free(test);
+  }
+
+  return count;
+}
+
+static CoverSlot *find_cover(CoverSlot *cover, u32 count, u32 index)
+{
+  u32 i;
+
+  for (i = 0; i < count; i++)
+  {
+    if ((cover[i].state != COVER_EMPTY) && (cover[i].index == index))
+      return &cover[i];
+  }
+
+  return NULL;
+}
+
+// Load the cover of an entry instead of the one that is further from the selected one
+
+static void load_cover_slot(CoverSlot *cover, u32 count, const FileList *list, u32 index, u32 selected)
+{
+  const FileEntry *entry = &list->entry[index];
+  CoverSlot *slot = &cover[0];
+  SceCtrlData ctrl_data;
+  s32 distance = -1;
+  u32 result = 0;
+  u32 i;
+
+  for (i = 0; i < count; i++)
+  {
+    const s32 slot_distance = (cover[i].state == COVER_EMPTY) ? 0x7FFFFFFF : abs((s32)cover[i].index - (s32)selected);
+
+    if (slot_distance > distance)
     {
-      if (current_file.d_name[0] == '.')
-        continue;
+      distance = slot_distance;
+      slot = &cover[i];
+    }
+  }
 
-      if (FIO_S_ISDIR(current_file.d_stat.st_mode) != 0)
+  slot->state = COVER_EMPTY;
+
+  if ((entry->type == ENTRY_GAME) || (entry->type == ENTRY_FILE))
+  {
+    sceCtrlPeekBufferPositive(&ctrl_data, 1);
+    cover_buttons = ctrl_data.Buttons;
+    result = load_cover(entry->name, slot->screen, is_new_button_pressed);
+  }
+
+  if (result == COVER_STOPPED)
+    return;
+
+  slot->index = index;
+  slot->state = (result != 0) ? COVER_LOADED : COVER_MISSING;
+}
+
+// What to load now: the selected one, or one that is near it if it is ready already. If the
+// selected one has no cover the others may not have it either, and looking for a file that
+// is not there also takes a while. Returns 0 if there is nothing.
+
+static u32 get_cover_to_load(CoverSlot *cover, u32 count, u32 num, u32 selected, u32 *index)
+{
+  static const s8 near[MAX_COVERS] = { 0, 1, -1, 2, -2 };
+  const CoverSlot *slot;
+  u32 i;
+
+  for (i = 0; i < count; i++)
+  {
+    slot = find_cover(cover, count, selected);
+
+    if ((slot != NULL) && (slot->state == COVER_MISSING))
+      return 0;
+
+    *index = selected + near[i];
+
+    if ((*index < num) && (find_cover(cover, count, *index) == NULL))
+      return 1;
+  }
+
+  return 0;
+}
+
+/*----- Loading a game -----*/
+
+#define LOADING_X     MENU_CENTER_X(GBA_SCREEN_WIDTH)
+#define LOADING_Y     36
+#define LOADING_BAR_Y 222
+#define MENU_CENTER_X(width) ((PSP_SCREEN_WIDTH - (width)) / 2)
+
+static u16 *loading_cover = NULL;
+static COVER_STATE_TYPE loading_cover_state = COVER_EMPTY;
+
+// The browser already has the cover of the game, or knows that there is none
+
+static void keep_loading_cover(CoverSlot *slot)
+{
+  if (slot == NULL)
+    return;
+
+  loading_cover_state = slot->state;
+
+  if (slot->state == COVER_LOADED)
+  {
+    loading_cover = slot->screen;
+    slot->screen = NULL;
+  }
+}
+
+void free_loading_screen(void)
+{
+  free(loading_cover);
+  loading_cover = NULL;
+  loading_cover_state = COVER_EMPTY;
+}
+
+static void draw_loading_text(const char *text, u16 y, u16 color)
+{
+  print_string(text, MENU_CENTER_X(print_width(text) * FONTWIDTH), y, color, BG_NO_FILL);
+}
+
+static void draw_loading_screen(const char *title)
+{
+  char time_str[40];
+  char batt_str[40];
+  u16 color_batt = COLOR_BATT_NORMAL;
+
+  update_status_string(time_str, batt_str, &color_batt);
+  draw_menu_frame("", time_str, batt_str, color_batt);
+
+  draw_box_fill(LOADING_X - 1, LOADING_Y - 1, LOADING_X + GBA_SCREEN_WIDTH, LOADING_Y + GBA_SCREEN_HEIGHT, COLOR_BAR);
+
+  if (loading_cover != NULL)
+  {
+    blit_to_screen(loading_cover, GBA_SCREEN_WIDTH, GBA_SCREEN_HEIGHT, LOADING_X, LOADING_Y);
+  }
+  else
+  {
+    print_string("     @ @", X_POS_CENTER, 98, COLOR15_GREEN, BG_NO_FILL);
+    print_string("    (   )", X_POS_CENTER, 108, COLOR15_GREEN, BG_NO_FILL);
+    print_string("   _) (_", X_POS_CENTER, 118, COLOR15_GREEN, BG_NO_FILL);
+  }
+
+  draw_loading_text(title, 204, COLOR_TITLE);
+  draw_loading_text(MSG[MSG_LOADING_ROM], 233, COLOR_DIM_TEXT);
+  draw_loading_progress(0, 1);
+}
+
+void show_loading_screen(const char *game)
+{
+  const char *name = strrchr(game, '/');
+  const char *ext = strrchr(game, '.');
+  char title[60];
+  u32 length;
+
+  name = (name != NULL) ? (name + 1) : game;
+  length = (ext > name) ? (u32)(ext - name) : strlen(name);
+  snprintf(title, sizeof(title), "%.*s", (int)length, name);
+
+  if (loading_cover_state == COVER_EMPTY)
+  {
+    loading_cover = (u16 *)malloc(GBA_SCREEN_SIZE);
+
+    if ((loading_cover != NULL) && (load_cover(game, loading_cover, NULL) == 0))
+    {
+      free(loading_cover);
+      loading_cover = NULL;
+    }
+  }
+
+  // In the two buffers, so that only the bar has to be drawn later
+  draw_loading_screen(title);
+  flip_screen(1);
+  draw_loading_screen(title);
+}
+
+void draw_loading_progress(u32 done, u32 total)
+{
+  const u32 width = ((u64)done * GBA_SCREEN_WIDTH) / total;
+
+  draw_box_fill(LOADING_X, LOADING_BAR_Y, LOADING_X + GBA_SCREEN_WIDTH - 1, LOADING_BAR_Y + 4, COLOR_PANEL);
+
+  if (width != 0)
+    draw_box_fill(LOADING_X, LOADING_BAR_Y, LOADING_X + width - 1, LOADING_BAR_Y + 4, COLOR_ACCENT);
+}
+
+static void draw_file_browser(const FileList *list, u32 selected, u32 first, const char *path, const char *title, const char *info, u16 *cover, u32 is_folder_mode, u32 is_rom)
+{
+  static char time_str[40];
+  static char batt_str[40];
+  static u16 color_batt = COLOR_BATT_NORMAL;
+  static u32 counter = 0;
+  const char *confirm = (option_button_mapping == 0) ? KEY_CIRCLE : KEY_CROSS;
+  const char *cancel  = (option_button_mapping == 0) ? KEY_CROSS : KEY_CIRCLE;
+  char text[MAX_PATH + 8];
+  const char *tab_name[BROWSER_TABS] = { MSG[MSG_KEY_GAMES], MSG[MSG_BROWSER_RECENT], MSG[MSG_BROWSER_FAVORITES] };
+  const u32 rows = (is_rom != 0) ? BROWSER_ROWS_WITH_TABS : BROWSER_ROWS;
+  const u16 list_y = MENU_LIST_Y + ((is_rom != 0) ? MENU_TABS_HEIGHT : 0);
+  const FILE_ENTRY_TYPE type = (list->num != 0) ? list->entry[selected].type : ENTRY_FILE;
+  u32 length = strlen(path);
+  u16 x = 10;
+  u32 i;
+
+  if ((counter++ % 30) == 0)
+    update_status_string(time_str, batt_str, &color_batt);
+
+  // The end of the path is the interesting part
+  if ((is_rom != 0) && (browser_tab != TAB_GAMES))
+    snprintf(text, sizeof(text), "/ %s", tab_name[browser_tab]);
+  else if (length > 30)
+    snprintf(text, sizeof(text), "/ ..%s", path + (length - 28));
+  else
+    snprintf(text, sizeof(text), "/ %s", path);
+
+  draw_menu_frame(text, time_str, batt_str, color_batt);
+
+  if (is_rom != 0)
+    draw_menu_tabs(tab_name, BROWSER_TABS, browser_tab);
+
+  for (i = 0; (i < rows) && ((first + i) < list->num); i++)
+  {
+    const FileEntry *entry = &list->entry[first + i];
+    const u16 y = list_y + (i * MENU_ROW_HEIGHT);
+    const u32 is_selected = ((first + i) == selected);
+
+    const char *name = (entry->type == ENTRY_GAME) ? strrchr(entry->name, '/') : NULL;
+
+    snprintf(text, sizeof(text), "%s%s", (entry->is_favorite != 0) ? KEY_STAR " " : "", (name != NULL) ? (name + 1) : entry->name);
+
+    if ((is_rom != 0) && ((entry->type == ENTRY_GAME) || (entry->type == ENTRY_FILE)))
+    {
+      char *ext = strrchr(text, '.');
+
+      if (ext != NULL)
+        *ext = 0;
+    }
+
+    draw_menu_row(y, text, NULL, ((entry->type == ENTRY_PARENT) || (entry->type == ENTRY_FOLDER)) ? ROW_FOLDER : ROW_PLAIN, is_selected);
+  }
+
+  if (list->num == 0)
+    print_string(MSG[(is_rom == 0) || (browser_tab == TAB_GAMES) ? MSG_BROWSER_EMPTY :
+     ((browser_tab == TAB_RECENT) ? MSG_BROWSER_NO_RECENT : MSG_BROWSER_NO_FAVORITES)], MENU_LIST_X + 8, list_y, COLOR_DIM_TEXT, BG_NO_FILL);
+
+  if (cover != NULL)
+    blit_to_screen(cover, GBA_SCREEN_WIDTH, GBA_SCREEN_HEIGHT, MENU_IMAGE_X, MENU_IMAGE_Y);
+
+  draw_menu_scroll_bar(list_y, first, rows, list->num);
+  draw_menu_info(title, info);
+
+  x = draw_menu_key(x, confirm, MSG[((type == ENTRY_PARENT) || (type == ENTRY_FOLDER)) ? MSG_KEY_OPEN : MSG_KEY_SELECT]);
+
+  if ((is_rom != 0) && (list->num != 0) && ((type == ENTRY_GAME) || (type == ENTRY_FILE)))
+    x = draw_menu_key(x, KEY_TRIANGLE, MSG[MSG_KEY_FAVORITE]);
+
+  if ((is_rom == 0) || (browser_tab == TAB_GAMES))
+    x = draw_menu_key(x, KEY_SQUARE, MSG[MSG_KEY_PARENT]);
+
+  x = draw_menu_key(x, cancel, MSG[(is_folder_mode != 0) ? MSG_KEY_USE_FOLDER : MSG_KEY_BACK]);
+  x = draw_menu_key(x, (is_rom != 0) ? KEY_LEFT_RIGHT : "L R", MSG[MSG_KEY_PAGE]);
+
+  // PSP controller - hold
+  if (get_pad_input(PSP_CTRL_HOLD) != 0)
+    print_string(FONT_KEY_ICON, 404, 257, COLOR15_YELLOW, BG_NO_FILL);
+}
+
+// Choose a file with one of the extensions of wildcards. Without extensions, the current
+// directory at the end is what the user chose. Returns 0 if there is a file, or -1.
+
+s32 load_file(const char **wildcards, char *result, char *default_dir_name)
+{
+  FileList folder_list = { NULL, 0, 0 };
+  FileList game_list = { NULL, 0, 0 };
+  char path[MAX_PATH] = "";
+  char game_path[MAX_PATH];
+  char title[80];
+  char info[160];
+  char last_folder[MAX_FILE] = "";
+  const u32 is_folder_mode = (wildcards == NULL) || (wildcards[0] == NULL);
+  u32 is_rom = 0;
+  s32 return_value = 1;
+  CoverSlot cover[MAX_COVERS];
+  CoverSlot *kept_cover = NULL;
+  u32 cover_count = 0;
+  const u32 old_tab = browser_tab;
+  u32 folder_selected = 0;
+  u32 must_read_folder = 1;
+  u32 rows = BROWSER_ROWS;
+  u32 i;
+
+  for (i = 0; (is_folder_mode == 0) && (wildcards[i] != NULL); i++)
+  {
+    if (strcasecmp(wildcards[i], ".gba") == 0)
+      is_rom = 1;
+  }
+
+  if (default_dir_name != NULL)
+    chdir(default_dir_name);
+
+  if (is_rom != 0)
+  {
+    rows = BROWSER_ROWS_WITH_TABS;
+    load_favorite_games();
+
+    if (((browser_tab == TAB_RECENT) && (num_recent_games == 0)) || ((browser_tab == TAB_FAVORITES) && (num_favorite_games == 0)))
+      browser_tab = TAB_GAMES;
+
+    // Without memory there are no covers
+    cover_count = init_covers(cover);
+  }
+
+  if (cover_count != 0)
+    set_cpu_clock(PSP_CLOCK_333);
+
+  while (return_value == 1)
+  {
+    const u32 is_folder_tab = (is_rom == 0) || (browser_tab == TAB_GAMES);
+    FileList *list = (is_folder_tab != 0) ? &folder_list : &game_list;
+    u32 selected = 0;
+    u32 first = 0;
+    u32 described = ~0u;
+    u32 idle_frames = 0;
+    u32 repeat = 1;
+
+    if ((is_folder_tab != 0) && (must_read_folder != 0))
+    {
+      must_read_folder = 0;
+      free_file_list(list);
+
+      if (getcwd(path, MAX_PATH - 1) == NULL)
       {
-        dir_list[num[DIR_LIST]] = (char *)safe_malloc(strlen(current_file.d_name) + 1);
-
-        sprintf(dir_list[num[DIR_LIST]], "%s", current_file.d_name);
-        num[DIR_LIST]++;
+        return_value = -1;
+        break;
       }
-      else
-      {
-        if ((ext_pos = strrchr(current_file.d_name, '.')) != NULL)
-        {
-          for (i = 0; wildcards[i] != NULL; i++)
-          {
-            if (strcasecmp(ext_pos, wildcards[i]) == 0)
-            {
-              file_list[num[FILE_LIST]] = (char *)safe_malloc(strlen(current_file.d_name) + 1);
 
-              sprintf(file_list[num[FILE_LIST]], "%s", current_file.d_name);
-              num[FILE_LIST]++;
-              break;
-            }
+      if ((path[0] == 0) || (path[strlen(path) - 1] != '/'))
+        strcat(path, "/");
+
+      if (read_file_list(list, path, wildcards, is_rom) < 0)
+      {
+        return_value = -1;
+        break;
+      }
+
+      // The folder that we come from, or something that is not the way back
+      for (i = 0; (i < list->num) && (last_folder[0] != 0); i++)
+      {
+        if ((list->entry[i].type == ENTRY_FOLDER) && (strcasecmp(list->entry[i].name, last_folder) == 0))
+          selected = i;
+      }
+
+      if ((selected == 0) && (list->num > 1) && (list->entry[0].type == ENTRY_PARENT))
+      {
+        selected = 1;
+
+        // Better a game, if there are some
+        for (i = 1; (i < list->num) && (is_rom != 0) && (last_folder[0] == 0); i++)
+        {
+          if (list->entry[i].type == ENTRY_FILE)
+          {
+            selected = i;
+            break;
           }
         }
       }
 
-      if (num[FILE_LIST] == total_file_names_allocated)
-      {
-        file_list = (char **)realloc(file_list, sizeof(char *) * (total_file_names_allocated << 1));
-        CHECK_MEM_ALLOCATE(file_list);
-        memset(file_list + total_file_names_allocated, 0, sizeof(char *) * total_file_names_allocated);
-
-        total_file_names_allocated <<= 1;
-      }
-
-      if (num[DIR_LIST] == total_dir_names_allocated)
-      {
-        dir_list = (char **)realloc(dir_list, sizeof(char *) * (total_dir_names_allocated << 1));
-        CHECK_MEM_ALLOCATE(dir_list);
-        memset(dir_list + total_dir_names_allocated, 0, sizeof(char *) * total_dir_names_allocated);
-
-        total_dir_names_allocated <<= 1;
-      }
-
-    } /* end of while */
-
-    sceIoDclose(current_dir);
-    scePowerUnlock(0);
-
-    // Only sort the normal files, not recent games
-    if (num_recent_games > 0 && is_rom_browsing) {
-      // Sort only the files after the recent games section
-      int recent_section_size = num_recent_games + 2; // +2 for the two separator lines
-      if (num[FILE_LIST] > recent_section_size) {
-        qsort((void *)(file_list + recent_section_size), 
-              num[FILE_LIST] - recent_section_size, 
-              sizeof(char *), sort_function);
-      }
-    } else {
-      qsort((void *)file_list, num[FILE_LIST], sizeof(char *), sort_function);
+      last_folder[0] = 0;
     }
-    qsort((void *)dir_list,  num[DIR_LIST],  sizeof(char *), sort_function);
-
-
-    current_dir_length = strlen(current_dir_name);
-
-    if (current_dir_length > DIR_NAME_LENGTH)
+    else if (is_folder_tab != 0)
     {
-      memcpy(current_dir_short, "...", 3);
-      memcpy(current_dir_short + 3, current_dir_name + (current_dir_length - (DIR_NAME_LENGTH - 3)), DIR_NAME_LENGTH - 3);
-      current_dir_short[DIR_NAME_LENGTH] = 0;
+      // The same list as before
+      selected = folder_selected;
     }
     else
     {
-      memcpy(current_dir_short, current_dir_name, current_dir_length + 1);
+      read_game_list(list, browser_tab);
     }
 
+    if (is_rom != 0)
+      mark_favorite_games(list, path);
 
-    repeat = 1;
+    if (selected >= rows)
+      first = selected - (rows / 2);
 
-    if (num[FILE_LIST] == 0)
+    title[0] = info[0] = 0;
+
+    // They were of another list
+    for (i = 0; i < cover_count; i++)
+      cover[i].state = COVER_EMPTY;
+
+    while (repeat != 0)
     {
-      column = DIR_LIST;
-    }
+      FileEntry *entry;
+      const CoverSlot *slot;
+      GUI_ACTION_TYPE action;
+      u32 page;
 
-    while (repeat)
-    {
-      clear_screen(COLOR15_TO_32(COLOR_BG));
-		print_string(current_dir_short, 6, 2, COLOR_HELP_TEXT, BG_NO_FILL);
-      if ((counter % 30) == 0)
-	  {
-	    update_status_string(time_str, batt_str, &color_batt_life);
-	  }
-      counter++;
-	  print_string(time_str, TIME_STATUS_POS_X, 2, COLOR_HELP_TEXT, BG_NO_FILL);
- 
-	  print_string(batt_str, BATT_STATUS_POS_X, 2, color_batt_life, BG_NO_FILL);
-
-	  // Help text reflects current button mapping
+      if ((described != selected) && (list->num != 0))
       {
-        const char *browser_help;
-        if (is_dir_mode)
-          browser_help = (option_button_mapping == 0)
-            ? "O:Enter  X:Confirm Dir  Square:Up"
-            : "X:Enter  O:Confirm Dir  Square:Up";
-        else
-          browser_help = (option_button_mapping == 0)
-            ? "O:Select  X:Menu  Square:Up Dir"
-            : "X:Select  O:Menu  Square:Up Dir";
-        print_string(browser_help, 30, 258, COLOR_HELP_TEXT, BG_NO_FILL);
+        get_file_info(&list->entry[selected], is_rom, title, info);
+        described = selected;
+        idle_frames = 0;
       }
 
-      // Show mod credit
-      print_string("ToadGBA", 434, 258, COLOR_HELP_TEXT, BG_NO_FILL);
-
-      // PSP controller - hold
-      if (get_pad_input(PSP_CTRL_HOLD) != 0)
-		{
-		print_string(FONT_KEY_ICON_GBK, 6, 258, COLOR15_YELLOW, BG_NO_FILL);
-		}
-      // draw scroll bar
-      if (num[FILE_LIST] > FILE_LIST_ROWS)
+      // Not while the list is moving, because it takes a while
+      if ((list->num != 0) && (++idle_frames >= COVER_IDLE_FRAMES))
       {
-        draw_box_line(SBAR_X1,  SBAR_Y1,  SBAR_X2,  SBAR_Y2,  COLOR_SCROLL_BAR);
-        draw_box_fill(SBAR_X1I, SBAR_Y1I, SBAR_X2I, SBAR_Y2I, COLOR_SCROLL_BAR);
+        u32 index;
+
+        if (get_cover_to_load(cover, cover_count, list->num, selected, &index) != 0)
+          load_cover_slot(cover, cover_count, list, index, selected);
       }
 
-      for (i = 0; i < FILE_LIST_ROWS; i++)
-      {
-        current_file_number = i + scroll_value[FILE_LIST];
+      slot = find_cover(cover, cover_count, selected);
 
-        if (current_file_number < num[FILE_LIST])
-        {
-          if ((current_file_number == selection[FILE_LIST]) && (column == FILE_LIST))
-            current_line_color = COLOR_ACTIVE_ITEM;
-          else
-            current_line_color = COLOR_INACTIVE_ITEM;
-
-          print_string(file_list[current_file_number], FILE_LIST_POS_X, FILE_LIST_POS_Y + (i * FONTHEIGHT), current_line_color, BG_NO_FILL);
-        }
-      }
-
-      for (i = 0; i < FILE_LIST_ROWS; i++)
-      {
-        current_dir_number = i + scroll_value[DIR_LIST];
-
-        if (current_dir_number < num[DIR_LIST])
-        {
-          if ((current_dir_number == selection[DIR_LIST]) && (column == DIR_LIST))
-            current_line_color = COLOR_ACTIVE_ITEM;
-          else
-            current_line_color = COLOR_INACTIVE_DIR;
-
-          print_string(dir_list[current_dir_number], DIR_LIST_POS_X, FILE_LIST_POS_Y + (i * FONTHEIGHT), current_line_color, COLOR_BG);
-        }
-      }
-
-      if (num[DIR_LIST] > FILE_LIST_ROWS)
-      {
-        if (scroll_value[DIR_LIST] != 0)
-          print_string(FONT_CURSOR_UP_FILL, PSP_SCREEN_WIDTH - (FONTWIDTH * 2), FILE_LIST_POS_Y, COLOR_SCROLL_BAR, COLOR_BG);
-
-        if (num[DIR_LIST] > (scroll_value[DIR_LIST] + FILE_LIST_ROWS))
-          print_string(FONT_CURSOR_DOWN_FILL, PSP_SCREEN_WIDTH - (FONTWIDTH * 2), FILE_LIST_POS_Y + ((FILE_LIST_ROWS - 1) * FONTHEIGHT), COLOR_SCROLL_BAR, COLOR_BG);
-      }
+      draw_file_browser(list, selected, first, path, title, info,
+       ((slot != NULL) && (slot->state == COVER_LOADED)) ? slot->screen : NULL, is_folder_mode, is_rom);
 
       __draw_volume_status(1);
       flip_screen(1);
 
+      action = get_gui_input();
 
-      gui_action = get_gui_input();
-
-      switch (gui_action)
+      switch (action)
       {
         case CURSOR_DOWN:
-          if (selection[column] < (num[column] - 1))
-          {
-            selection[column]++;
-
-            if (in_scroll[column] == (FILE_LIST_ROWS - 1))
-              scroll_value[column]++;
-            else
-              in_scroll[column]++;
-          }
-          break;
-
-        case CURSOR_RTRIGGER:
-          if (num[column] > PAGE_SCROLL_NUM)
-          {
-            if (selection[column] < (num[column] - PAGE_SCROLL_NUM))
-            {
-              selection[column] += PAGE_SCROLL_NUM;
-
-              if (in_scroll[column] >= (FILE_LIST_ROWS - PAGE_SCROLL_NUM))
-              {
-                scroll_value[column] += PAGE_SCROLL_NUM;
-
-                if (scroll_value[column] > (num[column] - FILE_LIST_ROWS))
-                {
-                  scroll_value[column] = num[column] - FILE_LIST_ROWS;
-                  in_scroll[column] = selection[column] - scroll_value[column];
-                }
-              }
-              else
-              {
-                in_scroll[column] += PAGE_SCROLL_NUM;
-              }
-            }
-            else
-            {
-              selection[column] = num[column] - 1;
-              in_scroll[column] += PAGE_SCROLL_NUM;
-
-              if (in_scroll[column] >= (FILE_LIST_ROWS - 1))
-              {
-                if (num[column] > (FILE_LIST_ROWS - 1))
-                {
-                  in_scroll[column] = FILE_LIST_ROWS - 1;
-                  scroll_value[column] = num[column] - FILE_LIST_ROWS;
-                }
-                else
-                {
-                  in_scroll[column] = num[column] - 1;
-                }
-              }
-            }
-          }
-          else
-          {
-            selection[column] = num[column] - 1;
-            in_scroll[column] = num[column] - 1;
-          }
+          if (list->num != 0)
+            selected = (selected + 1) % list->num;
           break;
 
         case CURSOR_UP:
-          if (selection[column] != 0)
-          {
-            selection[column]--;
-
-            if (in_scroll[column] == 0)
-              scroll_value[column]--;
-            else
-              in_scroll[column]--;
-          }
+          if (list->num != 0)
+            selected = (selected + list->num - 1) % list->num;
           break;
 
         case CURSOR_LTRIGGER:
-          if (selection[column] >= PAGE_SCROLL_NUM)
+        case CURSOR_RTRIGGER:
+          if (is_rom != 0)
           {
-            selection[column] -= PAGE_SCROLL_NUM;
+            if (is_folder_tab != 0)
+              folder_selected = selected;
 
-            if (in_scroll[column] < PAGE_SCROLL_NUM)
-            {
-              if (scroll_value[column] >= PAGE_SCROLL_NUM)
-              {
-                scroll_value[column] -= PAGE_SCROLL_NUM;
-              }
-              else
-              {
-                scroll_value[column] = 0;
-                in_scroll[column] = selection[column];
-              }
-            }
-            else
-            {
-              in_scroll[column] -= PAGE_SCROLL_NUM;
-            }
+            browser_tab = (browser_tab + ((action == CURSOR_RTRIGGER) ? 1 : (BROWSER_TABS - 1))) % BROWSER_TABS;
+            repeat = 0;
+            break;
           }
-          else
+
+          if (action == CURSOR_LTRIGGER)
           {
-            selection[column] = 0;
-            in_scroll[column] = 0;
-            scroll_value[column] = 0;
+            selected = (selected > (rows - 1)) ? (selected - (rows - 1)) : 0;
+            break;
           }
-          break;
+
+          // fall through
 
         case CURSOR_RIGHT:
-          if (column == FILE_LIST)
-          {
-            if (num[DIR_LIST] != 0)
-              column = DIR_LIST;
-          }
+          page = selected + (rows - 1);
+          selected = (page < list->num) ? page : ((list->num != 0) ? (list->num - 1) : 0);
           break;
 
         case CURSOR_LEFT:
-          if (column == DIR_LIST)
-          {
-            if (num[FILE_LIST] != 0)
-              column = FILE_LIST;
-          }
+          selected = (selected > (rows - 1)) ? (selected - (rows - 1)) : 0;
           break;
 
         case CURSOR_SELECT:
-          if (column == DIR_LIST)
+          if (list->num == 0)
+            break;
+
+          entry = &list->entry[selected];
+
+          if (entry->type == ENTRY_FILE)
           {
-            repeat = 0;
-            chdir(dir_list[selection[DIR_LIST]]);
+            strcpy(result, entry->name);
+            return_value = 0;
+          }
+          else if (entry->type == ENTRY_GAME)
+          {
+            if (file_exists(entry->name) != 0)
+            {
+              strcpy(result, entry->name);
+              return_value = 0;
+            }
+            else if (browser_tab == TAB_RECENT)
+            {
+              // It is not there anymore: read the list again without it
+              remove_recent_game(selected);
+            }
+            else
+            {
+              // Only the user removes a favorite. The file may come back.
+              break;
+            }
           }
           else
           {
-            if (num[FILE_LIST] != 0)
-            {
-              char *selected_file = file_list[selection[FILE_LIST]];
-              
-              // Check if it's a separator line
-              if (strncmp(selected_file, "---", 3) == 0) {
-                // Don't do anything for separators
-                break;
-              }
-              
-              // Check if it's a recent game (starts with "> ")
-              if (strncmp(selected_file, "> ", 2) == 0) {
-                // Find the "--- Recent Games ---" separator scanning backwards
-                // to get correct index regardless of how many dirs are listed above
-                int sep_index = selection[FILE_LIST] - 1;
-                while (sep_index >= 0 &&
-                       strncmp(file_list[sep_index], "---", 3) != 0)
-                  sep_index--;
-                int recent_index = selection[FILE_LIST] - sep_index - 1;
-                if (recent_index >= 0 && recent_index < num_recent_games) {
-                  char *path = recent_games[recent_index];
-                  // Strip trailing \r or \n from Windows-formatted files
-                  int plen = strlen(path);
-                  while (plen > 0 && (path[plen-1] == '\r' || path[plen-1] == '\n'))
-                    path[--plen] = '\0';
-                  // Verify file exists before loading
-                  SceUID test = sceIoOpen(path, PSP_O_RDONLY, 0777);
-                  if (test >= 0) {
-                    sceIoClose(test);
-                    strcpy(result, path);
-                    repeat = 0;
-                    return_value = 0;
-                  } else {
-                    // File not found — silently remove from recent list
-                    int j;
-                    for (j = recent_index; j < num_recent_games - 1; j++)
-                      strcpy(recent_games[j], recent_games[j+1]);
-                    recent_games[--num_recent_games][0] = '\0';
-                    save_recent_games();
-                    repeat = 1;
-                    break;
-                  }
-                }
-              } else {
-                // Normal file selection
-                repeat = 0;
-                return_value = 0;
-                strcpy(result, selected_file);
-              }
-            }
+            if (entry->type == ENTRY_PARENT)
+              get_last_folder(path, last_folder);
+
+            chdir(entry->name);
+            must_read_folder = 1;
           }
+
+          if (return_value == 0)
+            kept_cover = find_cover(cover, cover_count, selected);
+
+          repeat = 0;
           break;
 
         case CURSOR_BACK:
-          // ROOT
-          if (strlen(strstr(current_dir_name, ":/")) == 2)
-            break;
-
-          repeat = 0;
-          chdir("..");
+          if ((is_folder_tab != 0) && (is_root_directory(path) == 0))
+          {
+            get_last_folder(path, last_folder);
+            chdir("..");
+            must_read_folder = 1;
+            repeat = 0;
+          }
           break;
 
         case CURSOR_EXIT:
@@ -1230,18 +1428,43 @@ s32 load_file(const char **wildcards, char *result, char *default_dir_name)
           repeat = 0;
           break;
 
-        case CURSOR_DEFAULT:
+        case CURSOR_FAVORITE:
+          // It stays in the list, so that a mistake can be undone
+          if ((is_rom != 0) && (list->num != 0) && (get_game_path(&list->entry[selected], path, game_path) != 0))
+          {
+            change_favorite_game(game_path);
+            mark_favorite_games(list, path);
+          }
           break;
 
+        case CURSOR_DEFAULT:
         case CURSOR_NONE:
           break;
       }
 
-    } /* end while (repeat) */
+      // Keep the selected file in the screen
+      if (selected < first)
+        first = selected;
+      else if (selected >= (first + rows))
+        first = selected - (rows - 1);
+    }
 
-    filelist_term();
+  }
 
-  } /* end while (return_value == 1) */
+  free_file_list(&folder_list);
+  free_file_list(&game_list);
+
+  if (browser_tab != old_tab)
+    save_picture_config_file();
+
+  if (cover_count != 0)
+    set_cpu_clock(PSP_CLOCK_222);
+
+  if (return_value == 0)
+    keep_loading_cover(kept_cover);
+
+  for (i = 0; i < cover_count; i++)
+    free(cover[i].screen);
 
   return return_value;
 }
@@ -1377,9 +1600,11 @@ static void save_dir_ini_entry(const char *ini_key, const char *new_dir)
 
   // Update matching key or append
   u8 found = 0;
-  char var[128], val[128];
+  char line[256], var[256], val[256];
   for (int k = 0; k < nlines; k++) {
-    if (parse_config_line(lines[k], var, val) != -1 &&
+    // parse_config_line() cuts the line it is given, so work on a copy
+    strcpy(line, lines[k]);
+    if (parse_config_line(line, var, val) != -1 &&
         strcasecmp(var, ini_key) == 0) {
       snprintf(lines[k], 256, "%s = %s\n", ini_key, new_dir);
       found = 1;
@@ -1397,1264 +1622,1378 @@ static void save_dir_ini_entry(const char *ini_key, const char *new_dir)
   }
 }
 
-// Refresh the Directories submenu display strings to show label + current path.
-// Static (non-nested) so it is safe to call from nested functions on PSP/MIPS.
-static void update_dir_displays(MenuOptionType *opts)
+/*-----------------------------------------------------------------------------
+  Menu
+-----------------------------------------------------------------------------*/
+
+// Nothing here is a function inside another one: a pointer to such a function needs
+// code in the stack, that crashes the PSP now and then.
+
+typedef enum
 {
-  static const u32 dir_msgs[5] = {
-    MSG_DIR_ROMS, MSG_DIR_SAVE, MSG_DIR_STATE, MSG_DIR_CHEAT, MSG_DIR_SNAP
-  };
-  char *dir_ptrs[5] = { dir_roms, dir_save, dir_state, dir_cheat, dir_snap };
-  u32 k;
-  for (k = 0; k < 5; k++) {
-    const char *label = MSG[dir_msgs[k]];
-    const char *path  = dir_ptrs[k];
-    u32 plen = (u32)strlen(path);
-    const char *short_path = (plen > 13) ? path + plen - 13 : path;
-    const char *dots       = (plen > 13) ? "..." : "";
-    snprintf(dir_disp[k], 80, "%s %s%s", label, dots, short_path);
-    opts[k].display_string = dir_disp[k];
+  ACTION_NONE,
+  ACTION_LOAD_STATE,
+  ACTION_SAVE_STATE,
+  ACTION_STATE_SLOT,
+  ACTION_STATE_FILE,
+  ACTION_LOAD_GAME,
+  ACTION_RETURN,
+  ACTION_RESET,
+  ACTION_QUIT,
+  ACTION_LOAD_CHEATS,
+  ACTION_CAPTURE,
+  ACTION_DEFAULTS,
+  ACTION_DIR_ROMS,
+  ACTION_DIR_SAVE,
+  ACTION_DIR_STATE,
+  ACTION_DIR_CHEAT,
+  ACTION_DIR_SNAP
+} MENU_ACTION;
+
+typedef struct _MenuType MenuType;
+
+typedef struct
+{
+  const char *text;           // with the format of the value, if it has one
+  u32 help;
+  u32 *value;
+  s32 min;
+  u32 num_values;
+  u32 step;
+  u32 is_centered;            // show the steps from the middle: -20 to +20, 0 is normal
+  const char **value_names;   // NULL if the value is a number
+  void (*changed)(void);
+  MenuType *sub_menu;
+  MENU_ACTION action;
+  u32 new_group;              // draw a line above
+} MenuOptionType;
+
+struct _MenuType
+{
+  MenuOptionType *options;
+  u32 num_options;
+};
+
+#define CHOICE(text, help, value, names, changed)                             \
+  { MSG[text], help, value, 0, sizeof(names) / sizeof(names[0]), 1, 0, names, changed, NULL, ACTION_NONE, 0 }
+#define NUMBER(text, help, value, max, changed)                               \
+  { MSG[text], help, value, 0, (max) + 1, 1, 0, NULL, changed, NULL, ACTION_NONE, 0 }
+#define SLIDER(text, help, value, min, max, step, changed)                    \
+  { MSG[text], help, (u32 *)value, min, (((max) - (min)) / (step)) + 1, step, 0, NULL, changed, NULL, ACTION_NONE, 0 }
+#define LEVEL(text, help, value, min, max, step, changed)                    \
+  { MSG[text], help, (u32 *)value, min, (((max) - (min)) / (step)) + 1, step, 1, NULL, changed, NULL, ACTION_NONE, 0 }
+#define SUBMENU(text, help, menu)                                             \
+  { MSG[text], help, NULL, 0, 0, 1, 0, NULL, NULL, &menu, ACTION_NONE, 0 }
+#define ACTION(text, help, action)                                            \
+  { MSG[text], help, NULL, 0, 0, 1, 0, NULL, NULL, NULL, action, 0 }
+
+#define MENU_OPTIONS_MAX 16
+#define MENU_LEVELS_MAX  8
+
+static MenuOptionType main_options[MENU_OPTIONS_MAX];
+static MenuOptionType picture_options[MENU_OPTIONS_MAX];
+static MenuOptionType balance_options[MENU_OPTIONS_MAX];
+static MenuOptionType speed_options[MENU_OPTIONS_MAX];
+static MenuOptionType controls_options[MENU_OPTIONS_MAX];
+static MenuOptionType buttons_options[MENU_OPTIONS_MAX];
+static MenuOptionType analog_options[MENU_OPTIONS_MAX];
+static MenuOptionType shortcuts_options[MENU_OPTIONS_MAX];
+static MenuOptionType saving_options[MENU_OPTIONS_MAX];
+static MenuOptionType states_options[MENU_OPTIONS_MAX];
+static MenuOptionType cheats_options[MENU_OPTIONS_MAX];
+static MenuOptionType overlay_options[MENU_OPTIONS_MAX];
+static MenuOptionType system_options[MENU_OPTIONS_MAX];
+static MenuOptionType folders_options[MENU_OPTIONS_MAX];
+
+static MenuType main_menu     = { main_options, 0 };
+static MenuType picture_menu  = { picture_options, 0 };
+static MenuType balance_menu  = { balance_options, 0 };
+static MenuType speed_menu    = { speed_options, 0 };
+static MenuType controls_menu = { controls_options, 0 };
+static MenuType buttons_menu  = { buttons_options, 0 };
+static MenuType analog_menu   = { analog_options, 0 };
+static MenuType shortcuts_menu = { shortcuts_options, 0 };
+static MenuType saving_menu   = { saving_options, 0 };
+static MenuType states_menu   = { states_options, 0 };
+static MenuType cheats_menu   = { cheats_options, 0 };
+static MenuType overlay_menu  = { overlay_options, 0 };
+static MenuType system_menu   = { system_options, 0 };
+static MenuType folders_menu  = { folders_options, 0 };
+
+static struct
+{
+  MenuType *menu;
+  u32 option;
+} menu_level[MENU_LEVELS_MAX];
+
+static u32 menu_depth;
+static u32 menu_just_opened;
+
+static u32 menu_repeat;
+static u32 menu_has_changes;        // of the options
+static u32 menu_return_value;
+static u32 menu_has_no_game;
+
+static u32 menu_language;
+static u32 menu_state_action;       // 0 = load, 1 = save
+static u32 menu_picture_preset;
+static u32 menu_picture_size;
+static u32 menu_preview_is_old;
+static const char *menu_notice;     // instead of the help, until the next button
+
+static u16 *current_screen = NULL;  // what the game was showing
+static u16 *source_screen  = NULL;  // the same without the color options
+static u16 *preview_screen = NULL;  // state or picture preview
+static s32 preview_slot;            // the state in preview_screen, or -1
+
+static char menu_game_title[MAX_FILE];
+static char state_text[10][44];
+static char cheat_text[MAX_CHEATS][100];
+static char folder_text[5][100];
+static char filename_buffer[MAX_PATH];
+
+/*----- Picture options -----*/
+
+// From the one that most people want to the one that needs another option
+
+typedef enum
+{
+  PICTURE_SIZE_FULL,
+  PICTURE_SIZE_150,
+  PICTURE_SIZE_ORIGINAL,
+  PICTURE_SIZE_STRETCH,
+  PICTURE_SIZE_4_3,
+  PICTURE_SIZE_FILL,
+  PICTURE_SIZE_CUSTOM,
+  PICTURE_SIZES
+} PICTURE_SIZE;
+
+static const struct
+{
+  u8 scale;
+  u8 aspect_ratio;
+} picture_size[PICTURE_SIZES] =
+{
+  { SCALED_USER,   0 },
+  { SCALED_X15_GU, 0 },
+  { SCALED_NONE,   0 },
+  { SCALED_NONE,   2 },
+  { SCALED_NONE,   3 },
+  { SCALED_NONE,   1 },
+  { SCALED_USER,   0 }
+};
+
+// A preset also puts the levels of the colors in their place, except brightness
+typedef struct
+{
+  u8 filter;
+  u8 grid;
+  u8 frame_blend;
+  u8 color;
+  u8 brightness;
+} PicturePreset;
+
+// The first one is for any other combination. The screens of the consoles have the
+// grid that can be seen in them, and more brightness to make up for its lines.
+static const PicturePreset picture_preset[] =
+{
+  { 0, 0, 0, 0, 0 },
+  { FILTER_SHARP_BILINEAR, 0, 2, COLOR_PROFILE_OFF, 100 },
+  { FILTER_SHARP_BILINEAR, 2, 2, COLOR_PROFILE_GBA, 108 },
+  { FILTER_SHARP_BILINEAR, 1, 2, COLOR_PROFILE_SP, 108 },
+  { FILTER_SHARP_BILINEAR, 1, 2, COLOR_PROFILE_MICRO, 110 },
+  { FILTER_BILINEAR,       0, 0, COLOR_PROFILE_OFF, 100 }
+};
+
+#define PICTURE_PRESETS (sizeof(picture_preset) / sizeof(picture_preset[0]))
+
+static void update_picture_menu(void)
+{
+  const u32 are_levels_normal = (option_contrast == COLOR_LEVEL_DEFAULT) && (option_saturation == COLOR_LEVEL_DEFAULT) &&
+   (option_temperature == 0) && (option_color_r == COLOR_LEVEL_DEFAULT) && (option_color_g == COLOR_LEVEL_DEFAULT) &&
+   (option_color_b == COLOR_LEVEL_DEFAULT);
+  u32 i;
+
+  if (option_aspect_ratio != 0)
+    menu_picture_size = (option_aspect_ratio == 1) ? PICTURE_SIZE_FILL : ((option_aspect_ratio == 2) ? PICTURE_SIZE_STRETCH : PICTURE_SIZE_4_3);
+  else if (option_screen_scale == SCALED_NONE)
+    menu_picture_size = PICTURE_SIZE_ORIGINAL;
+  else if (option_screen_scale != SCALED_USER)
+    menu_picture_size = PICTURE_SIZE_150;
+  else if ((option_screen_mag != SCREEN_MAG_FULL) || (menu_picture_size != PICTURE_SIZE_CUSTOM))
+    menu_picture_size = (option_screen_mag == SCREEN_MAG_FULL) ? PICTURE_SIZE_FULL : PICTURE_SIZE_CUSTOM;
+
+  menu_picture_preset = 0;
+
+  for (i = 1; i < PICTURE_PRESETS; i++)
+  {
+    if ((option_screen_filter == picture_preset[i].filter) && (option_grid == picture_preset[i].grid) &&
+        (option_frame_blend == picture_preset[i].frame_blend) && (option_color_profile == picture_preset[i].color) &&
+        (option_brightness == picture_preset[i].brightness) && (are_levels_normal != 0))
+      menu_picture_preset = i;
   }
+
+  menu_preview_is_old = 1;
+}
+
+static void picture_preset_changed(void)
+{
+  const PicturePreset *preset = &picture_preset[menu_picture_preset];
+
+  if (menu_picture_preset == 0)
+    return;
+
+  option_screen_filter    = preset->filter;
+  option_grid             = preset->grid;
+  option_frame_blend      = preset->frame_blend;
+  option_color_profile    = preset->color;
+  reset_color_levels();
+  option_brightness       = preset->brightness;
+
+  update_color_table();
+  update_picture_menu();
+}
+
+static void picture_size_changed(void)
+{
+  option_aspect_ratio = picture_size[menu_picture_size].aspect_ratio;
+
+  if (option_aspect_ratio == 0)
+    option_screen_scale = picture_size[menu_picture_size].scale;
+
+  if (menu_picture_size == PICTURE_SIZE_FULL)
+    option_screen_mag = SCREEN_MAG_FULL;
+
+  update_picture_menu();
+}
+
+static void picture_zoom_changed(void)
+{
+  option_aspect_ratio = 0;
+  option_screen_scale = SCALED_USER;
+  menu_picture_size = PICTURE_SIZE_CUSTOM;
+  update_picture_menu();
+}
+
+/*----- Picture of a game -----*/
+
+// A game can have its own picture options. While it is in use, the ones of all the games
+// wait here. The light of the screen is always the same for all.
+
+typedef struct
+{
+  u32 id;
+  u32 is_used;
+  u32 option[14];
+} PictureSettings;
+
+#define GAME_PICTURE_ID 0x31504754  // TGP1
+
+static u32 * const picture_option[14] =
+{
+  &option_screen_scale, &option_screen_mag, &option_screen_filter, &option_aspect_ratio, &option_grid,
+  &option_frame_blend, &option_color_profile, &option_brightness, &option_contrast, &option_saturation,
+  (u32 *)&option_temperature, &option_color_r, &option_color_g, &option_color_b
+};
+
+static PictureSettings all_games_picture;
+static PictureSettings game_picture;
+static u32 picture_scope = 0;     // 0 = all games, 1 = this game
+static u32 has_game_picture = 0;
+
+static void copy_picture_options(PictureSettings *settings)
+{
+  u32 i;
+
+  for (i = 0; i < 14; i++)
+    settings->option[i] = *picture_option[i];
+}
+
+static void set_picture_options(const PictureSettings *settings)
+{
+  u32 i;
+
+  for (i = 0; i < 14; i++)
+    *picture_option[i] = settings->option[i];
+
+  // They can come from a damaged file
+  option_screen_scale  %= 4;
+  option_screen_filter %= 4;
+  option_aspect_ratio  %= 4;
+  option_grid          %= GRID_MAX + 1;
+  option_frame_blend   %= 3;
+
+  if ((option_screen_mag < 50) || (option_screen_mag > 200))
+    option_screen_mag = SCREEN_MAG_FULL;
+
+  check_color_options();
+  update_color_table();
+}
+
+static void picture_scope_changed(void)
+{
+  if (gamepak_filename[0] == 0)
+  {
+    picture_scope = 0;
+    menu_notice = MSG[MSG_NO_GAME];
+    return;
+  }
+
+  if (picture_scope != 0)
+  {
+    copy_picture_options(&all_games_picture);
+
+    // It starts with the ones of all, or with the ones that it had
+    if (has_game_picture != 0)
+      set_picture_options(&game_picture);
+  }
+  else
+  {
+    copy_picture_options(&game_picture);
+    has_game_picture = 1;
+    set_picture_options(&all_games_picture);
+  }
+
+  update_picture_menu();
+}
+
+static void get_game_picture_path(char *path)
+{
+  char filename[MAX_FILE];
+
+  change_ext(gamepak_filename, filename, ".pic");
+  sprintf(path, "%s%s", dir_cfg, filename);
+}
+
+static void save_game_picture(void)
+{
+  char path[MAX_PATH];
+  SceUID file;
+
+  if (picture_scope != 0)
+  {
+    copy_picture_options(&game_picture);
+    has_game_picture = 1;
+  }
+
+  if ((gamepak_filename[0] == 0) || (has_game_picture == 0))
+    return;
+
+  game_picture.id = GAME_PICTURE_ID;
+  game_picture.is_used = picture_scope;
+
+  get_game_picture_path(path);
+  FILE_OPEN(file, path, WRITE);
+
+  if (FILE_CHECK_VALID(file))
+  {
+    FILE_WRITE(file, &game_picture, sizeof(game_picture));
+    FILE_CLOSE(file);
+  }
+}
+
+// Also puts back the options of all the games if the last one had its own
+
+static void load_game_picture(void)
+{
+  char path[MAX_PATH];
+  SceUID file;
+
+  if (picture_scope != 0)
+    set_picture_options(&all_games_picture);
+
+  picture_scope = 0;
+  has_game_picture = 0;
+
+  get_game_picture_path(path);
+  FILE_OPEN(file, path, READ);
+
+  if (!FILE_CHECK_VALID(file))
+    return;
+
+  memset(&game_picture, 0, sizeof(game_picture));
+  FILE_READ(file, &game_picture, sizeof(game_picture));
+  FILE_CLOSE(file);
+
+  if (game_picture.id != GAME_PICTURE_ID)
+    return;
+
+  has_game_picture = 1;
+
+  if (game_picture.is_used != 0)
+  {
+    copy_picture_options(&all_games_picture);
+    set_picture_options(&game_picture);
+    picture_scope = 1;
+  }
+}
+
+static void picture_colors_changed(void)
+{
+  update_color_table();
+  update_picture_menu();
+}
+
+static void backlight_changed(void)
+{
+  if (update_backlight() == 0)
+    menu_notice = MSG[MSG_NOTICE_BACKLIGHT];
+}
+
+static void restore_defaults(void)
+{
+  picture_scope = 0;
+  has_game_picture = 0;
+
+  if (gamepak_filename[0] != 0)
+  {
+    char path[MAX_PATH];
+
+    get_game_picture_path(path);
+    sceIoRemove(path);
+  }
+
+  menu_picture_size          = PICTURE_SIZE_FULL;
+  option_screen_scale        = SCALED_USER;
+  option_screen_mag          = SCREEN_MAG_FULL;
+  option_screen_filter       = FILTER_SHARP_BILINEAR;
+  psp_fps_debug              = 0;
+  option_frameskip_type      = FRAMESKIP_SMART;
+  option_frameskip_value     = 3;
+  option_clock_speed         = PSP_CLOCK_AUTO;
+  option_sound_volume        = 10;
+  option_stack_optimize      = 1;
+  option_boot_mode           = 0;
+  option_update_backup       = 1;
+  option_screen_capture_format = 0;
+  option_enable_analog       = 0;
+  option_analog_sensitivity  = 4;
+  option_language            = 1;
+  option_aspect_ratio        = 0;
+  option_compatibility_mode  = 0;
+  option_frame_blend         = 2;
+  option_grid                = GRID_DEFAULT;
+  option_button_mapping      = 0;
+  option_shortcuts           = 1;
+  option_shortcut_triangle   = SHORTCUT_FAST_FORWARD;
+  option_shortcut_square     = SHORTCUT_FPS;
+  option_resume_on_boot      = 0;
+  option_auto_save_state     = 0;
+
+  set_default_colors();
+  update_color_table();
+
+  option_backlight = BACKLIGHT_SYSTEM;
+  update_backlight();
+  update_picture_menu();
+}
+
+/*----- Options -----*/
+
+static void update_cheats_menu(void)
+{
+  u32 i;
+
+  for (i = 0; i < MAX_CHEATS; i++)
+  {
+    if (i >= num_cheats)
+      snprintf(cheat_text[i], sizeof(cheat_text[i]), MSG[MSG_CHEAT_EMPTY], (int)(i + 1));
+    else
+      snprintf(cheat_text[i], sizeof(cheat_text[i]), "%2d. %s", (int)(i + 1), cheats[i].cheat_name);
+  }
+
+  for (i = 0; i < 10; i++)
+  {
+    const u32 cheat = (10 * menu_cheat_page) + i;
+
+    cheats_options[i].text  = cheat_text[cheat];
+    cheats_options[i].value = (cheat < num_cheats) ? &(cheats[cheat].cheat_active) : NULL;
+  }
+}
+
+static void update_folders_menu(void)
+{
+  const char *folder[5] = { dir_roms, dir_save, dir_state, dir_cheat, dir_snap };
+  u32 i;
+
+  for (i = 0; i < 5; i++)
+  {
+    const u32 length = strlen(folder[i]);
+    const u32 is_long = (length > 18);
+
+    snprintf(folder_text[i], sizeof(folder_text[i]), "%s : %s%s", MSG[MSG_FOLDER_ROMS + i],
+     (is_long != 0) ? ".." : "", folder[i] + ((is_long != 0) ? (length - 18) : 0));
+    folders_options[i].text = folder_text[i];
+  }
+}
+
+#define SET_MENU(name, ...)                                                   \
+{                                                                             \
+  const MenuOptionType list[] = { __VA_ARGS__ };                              \
+  memcpy(name##_options, list, sizeof(list));                                 \
+  name##_menu.num_options = sizeof(list) / sizeof(list[0]);                   \
+}                                                                             \
+
+// The texts are the ones of the current language, so do this again if it changes
+
+static void build_menus(void)
+{
+  static const char *yes_no[2], *on_off[2], *scope[2], *frame_blend[3], *grid[4], *filter[4], *color[COLOR_PROFILE_COUNT];
+  static const char *size[PICTURE_SIZES], *preset[PICTURE_PRESETS], *frameskip[4], *backup[2], *language[2];
+  static const char *button[20], *shortcut[SHORTCUTS];
+  static const char *backlight[BACKLIGHT_MAX + 1] = { NULL, "1", "2", "3", "4", "5", "6", "7", "8", "9", "10" };
+  static const char *confirm_button[] = { KEY_CIRCLE, KEY_CROSS };
+  static const char *clock_speed[] = { "222 MHz", "266 MHz", "300 MHz", "333 MHz", "Auto" };
+  static const char *image_format[] = { "PNG", "BMP" };
+  static const char *volume[] = { "0%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%" };
+  u32 i;
+
+  #define SET_NAMES(names, first)                                             \
+  for (i = 0; i < (sizeof(names) / sizeof(names[0])); i++)                    \
+    names[i] = MSG[first + i];                                                \
+
+  SET_NAMES(yes_no, MSG_NO)
+  SET_NAMES(on_off, MSG_OFF)
+  SET_NAMES(scope, MSG_SCOPE_ALL)
+  SET_NAMES(frame_blend, MSG_BLEND_OFF)
+  SET_NAMES(grid, MSG_GRID_OFF)
+  SET_NAMES(filter, MSG_FILTER_OFF)
+  SET_NAMES(color, MSG_COLOR_OFF)
+  SET_NAMES(size, MSG_SIZE_FULL)
+  SET_NAMES(preset, MSG_PRESET_CUSTOM)
+  SET_NAMES(frameskip, MSG_FRAMESKIP_AUTO)
+  SET_NAMES(backup, MSG_BACKUP_EXIT)
+  SET_NAMES(language, MSG_LANGUAGE_SPANISH)
+  SET_NAMES(button, MSG_BUTTON_UP)
+
+  shortcut[SHORTCUT_FAST_FORWARD] = MSG[MSG_BUTTON_FAST_FORWARD];
+  shortcut[SHORTCUT_FPS]          = MSG[MSG_BUTTON_FPS];
+  shortcut[SHORTCUT_LOAD_STATE]   = MSG[MSG_BUTTON_LOAD_STATE];
+  shortcut[SHORTCUT_SAVE_STATE]   = MSG[MSG_BUTTON_SAVE_STATE];
+  shortcut[SHORTCUT_MENU]         = MSG[MSG_BUTTON_MENU];
+  shortcut[SHORTCUT_NONE]         = MSG[MSG_BUTTON_NONE];
+
+  backlight[0] = MSG[MSG_BACKLIGHT_SYSTEM];
+
+  SET_MENU(main,
+    ACTION(MSG_MENU_CONTINUE, MSG_HELP_CONTINUE, ACTION_RETURN),
+    NUMBER(MSG_MENU_LOAD_STATE, MSG_HELP_LOAD_STATE, &savestate_slot, 9, NULL),
+    NUMBER(MSG_MENU_SAVE_STATE, MSG_HELP_SAVE_STATE, &savestate_slot, 9, NULL),
+    SUBMENU(MSG_MENU_STATES, MSG_HELP_STATES, states_menu),
+    ACTION(MSG_MENU_LOAD_GAME, MSG_HELP_LOAD_GAME, ACTION_LOAD_GAME),
+    SUBMENU(MSG_MENU_PICTURE, MSG_HELP_PICTURE, picture_menu),
+    CHOICE(MSG_MENU_VOLUME, MSG_HELP_VOLUME, &option_sound_volume, volume, NULL),
+    SUBMENU(MSG_MENU_SPEED, MSG_HELP_SPEED, speed_menu),
+    SUBMENU(MSG_MENU_CONTROLS, MSG_HELP_CONTROLS, controls_menu),
+    SUBMENU(MSG_MENU_SAVING, MSG_HELP_SAVING, saving_menu),
+    SUBMENU(MSG_MENU_CHEATS, MSG_HELP_CHEATS, cheats_menu),
+    SUBMENU(MSG_MENU_OVERLAY, MSG_HELP_OVERLAY, overlay_menu),
+    SUBMENU(MSG_MENU_SYSTEM, MSG_HELP_SYSTEM, system_menu),
+    ACTION(MSG_MENU_RESET, MSG_HELP_RESET, ACTION_RESET),
+    ACTION(MSG_MENU_QUIT, MSG_HELP_QUIT, ACTION_QUIT))
+
+  main_options[1].action = ACTION_LOAD_STATE;
+  main_options[2].action = ACTION_SAVE_STATE;
+  main_options[5].new_group = 1;
+  main_options[13].new_group = 1;
+
+  // Only in the games with a solar sensor, after the volume
+  if (gpio_sensor == GPIO_SENSOR_SOLAR)
+  {
+    const MenuOptionType sun = NUMBER(MSG_MENU_SUN, MSG_HELP_SUN, &solar_sensor_level, SOLAR_LEVELS - 1, NULL);
+
+    memmove(main_options + 8, main_options + 7, (main_menu.num_options - 7) * sizeof(MenuOptionType));
+    main_options[7] = sun;
+    main_menu.num_options++;
+  }
+
+  SET_MENU(picture,
+    CHOICE(MSG_PICTURE_SCOPE, MSG_HELP_SCOPE, &picture_scope, scope, picture_scope_changed),
+    CHOICE(MSG_PICTURE_PRESET, MSG_HELP_PRESET, &menu_picture_preset, preset, picture_preset_changed),
+    CHOICE(MSG_PICTURE_SIZE, MSG_HELP_SIZE, &menu_picture_size, size, picture_size_changed),
+    SLIDER(MSG_PICTURE_ZOOM, MSG_HELP_ZOOM, &option_screen_mag, 50, 200, 1, picture_zoom_changed),
+    CHOICE(MSG_PICTURE_FILTER, MSG_HELP_FILTER, &option_screen_filter, filter, update_picture_menu),
+    CHOICE(MSG_PICTURE_GRID, MSG_HELP_GRID, &option_grid, grid, update_picture_menu),
+    CHOICE(MSG_PICTURE_BLEND, MSG_HELP_BLEND, &option_frame_blend, frame_blend, update_picture_menu),
+    CHOICE(MSG_PICTURE_BACKLIGHT, MSG_HELP_BACKLIGHT, &option_backlight, backlight, backlight_changed),
+    CHOICE(MSG_PICTURE_COLOR, MSG_HELP_COLOR, &option_color_profile, color, picture_colors_changed),
+    LEVEL(MSG_PICTURE_BRIGHTNESS, MSG_HELP_BRIGHTNESS, &option_brightness, COLOR_LEVEL_MIN, COLOR_LEVEL_MAX, COLOR_LEVEL_STEP, picture_colors_changed),
+    LEVEL(MSG_PICTURE_CONTRAST, MSG_HELP_CONTRAST, &option_contrast, COLOR_LEVEL_MIN, COLOR_LEVEL_MAX, COLOR_LEVEL_STEP, picture_colors_changed),
+    LEVEL(MSG_PICTURE_SATURATION, MSG_HELP_SATURATION, &option_saturation, SATURATION_LEVEL_MIN, SATURATION_LEVEL_MAX, SATURATION_LEVEL_STEP, picture_colors_changed),
+    LEVEL(MSG_PICTURE_TEMPERATURE, MSG_HELP_TEMPERATURE, &option_temperature, TEMPERATURE_MIN, TEMPERATURE_MAX, 1, picture_colors_changed),
+    SUBMENU(MSG_PICTURE_BALANCE, MSG_HELP_BALANCE, balance_menu))
+
+  picture_options[1].new_group = 1;
+  picture_options[2].new_group = 1;
+  picture_options[8].new_group = 1;
+
+  SET_MENU(balance,
+    LEVEL(MSG_BALANCE_RED, MSG_HELP_BALANCE, &option_color_r, COLOR_LEVEL_MIN, COLOR_LEVEL_MAX, COLOR_LEVEL_STEP, picture_colors_changed),
+    LEVEL(MSG_BALANCE_GREEN, MSG_HELP_BALANCE, &option_color_g, COLOR_LEVEL_MIN, COLOR_LEVEL_MAX, COLOR_LEVEL_STEP, picture_colors_changed),
+    LEVEL(MSG_BALANCE_BLUE, MSG_HELP_BALANCE, &option_color_b, COLOR_LEVEL_MIN, COLOR_LEVEL_MAX, COLOR_LEVEL_STEP, picture_colors_changed))
+
+  SET_MENU(speed,
+    CHOICE(MSG_SPEED_FRAMESKIP, MSG_HELP_FRAMESKIP, &option_frameskip_type, frameskip, NULL),
+    NUMBER(MSG_SPEED_FRAMESKIP_VALUE, MSG_HELP_FRAMESKIP_VALUE, &option_frameskip_value, 9, NULL),
+    CHOICE(MSG_SPEED_CLOCK, MSG_HELP_CLOCK, &option_clock_speed, clock_speed, NULL),
+    CHOICE(MSG_SPEED_FPS, MSG_HELP_FPS, &psp_fps_debug, on_off, NULL),
+    CHOICE(MSG_SPEED_COMPATIBILITY, MSG_HELP_COMPATIBILITY, &option_compatibility_mode, on_off, NULL),
+    CHOICE(MSG_SPEED_STACK, MSG_HELP_STACK, &option_stack_optimize, on_off, NULL))
+
+  speed_options[4].new_group = 1;
+
+  SET_MENU(controls,
+    SUBMENU(MSG_CONTROLS_BUTTONS, MSG_HELP_BUTTONS, buttons_menu),
+    SUBMENU(MSG_CONTROLS_SHORTCUTS, MSG_HELP_SHORTCUTS, shortcuts_menu),
+    SUBMENU(MSG_CONTROLS_ANALOG, MSG_HELP_ANALOG, analog_menu),
+    CHOICE(MSG_CONTROLS_CONFIRM, MSG_HELP_CONFIRM, &option_button_mapping, confirm_button, NULL))
+
+  SET_MENU(shortcuts,
+    CHOICE(MSG_SHORTCUTS_USE, MSG_HELP_SHORTCUTS_USE, &option_shortcuts, yes_no, NULL),
+    CHOICE(MSG_SHORTCUTS_TRIANGLE, MSG_HELP_SHORTCUT, &option_shortcut_triangle, shortcut, NULL),
+    CHOICE(MSG_SHORTCUTS_SQUARE, MSG_HELP_SHORTCUT, &option_shortcut_square, shortcut, NULL))
+
+  shortcuts_options[1].new_group = 1;
+
+  buttons_menu.num_options = 12;
+  analog_menu.num_options = 6;
+
+  for (i = 0; i < 16; i++)
+  {
+    MenuOptionType *option = (i < 12) ? &buttons_options[i] : &analog_options[i - 10];
+    const MenuOptionType assignment = CHOICE(MSG_PAD_UP + i, MSG_HELP_ASSIGN,
+     gamepad_config_map + ((i < 12) ? gamepad_config_line_to_button[i] : i), button, NULL);
+
+    *option = assignment;
+  }
+
+  {
+    const MenuOptionType list[] =
+    {
+      CHOICE(MSG_ANALOG_ENABLE, MSG_HELP_ANALOG_ENABLE, &option_enable_analog, yes_no, NULL),
+      NUMBER(MSG_ANALOG_SENSITIVITY, MSG_HELP_ANALOG_SENSITIVITY, &option_analog_sensitivity, 9, NULL)
+    };
+
+    memcpy(analog_options, list, sizeof(list));
+    analog_options[2].new_group = 1;
+  }
+
+  SET_MENU(saving,
+    CHOICE(MSG_SAVING_RESUME, MSG_HELP_RESUME, &option_resume_on_boot, yes_no, NULL),
+    CHOICE(MSG_SAVING_AUTO_STATE, MSG_HELP_AUTO_STATE, &option_auto_save_state, yes_no, NULL),
+    CHOICE(MSG_SAVING_BACKUP, MSG_HELP_BACKUP, &option_update_backup, backup, NULL))
+
+  states_menu.num_options = 11;
+
+  for (i = 0; i < 10; i++)
+  {
+    const MenuOptionType slot = { state_text[i], MSG_HELP_STATE_SLOT, &menu_state_action, 0, 2, 1, 0, NULL, NULL, NULL, ACTION_STATE_SLOT, 0 };
+
+    states_options[i] = slot;
+  }
+
+  {
+    const MenuOptionType file = ACTION(MSG_STATES_FILE, MSG_HELP_STATES_FILE, ACTION_STATE_FILE);
+
+    states_options[10] = file;
+    states_options[10].new_group = 1;
+  }
+
+  cheats_menu.num_options = 12;
+
+  for (i = 0; i < 10; i++)
+  {
+    const MenuOptionType cheat = { NULL, MSG_HELP_CHEAT, NULL, 0, 2, 1, 0, on_off, NULL, NULL, ACTION_NONE, 0 };
+
+    cheats_options[i] = cheat;
+  }
+
+  {
+    const MenuOptionType list[] =
+    {
+      NUMBER(MSG_CHEATS_PAGE, MSG_HELP_CHEATS_PAGE, &menu_cheat_page, MAX_CHEATS_PAGE - 1, update_cheats_menu),
+      ACTION(MSG_CHEATS_FILE, MSG_HELP_CHEATS_FILE, ACTION_LOAD_CHEATS)
+    };
+
+    memcpy(cheats_options + 10, list, sizeof(list));
+    cheats_options[10].new_group = 1;
+  }
+
+  update_cheats_menu();
+
+  SET_MENU(overlay,
+    CHOICE(MSG_OVERLAY_IMAGE, MSG_HELP_OVERLAY_IMAGE, &option_overlay_selected, overlay_name_options, overlay_changed),
+    CHOICE(MSG_OVERLAY_ENABLE, MSG_HELP_OVERLAY_ENABLE, &option_overlay_enabled, on_off, overlay_enabled_changed),
+    NUMBER(MSG_OVERLAY_X, MSG_HELP_OVERLAY_POSITION, &option_overlay_offset_x, 240, overlay_offset_changed),
+    NUMBER(MSG_OVERLAY_Y, MSG_HELP_OVERLAY_POSITION, &option_overlay_offset_y, 112, overlay_offset_changed))
+
+  overlay_options[0].num_values = num_overlays;
+
+  SET_MENU(system,
+    CHOICE(MSG_SYSTEM_LANGUAGE, MSG_HELP_LANGUAGE, &option_language, language, NULL),
+    CHOICE(MSG_SYSTEM_BOOT_BIOS, MSG_HELP_BOOT_BIOS, &option_boot_mode, yes_no, NULL),
+    SUBMENU(MSG_SYSTEM_FOLDERS, MSG_HELP_FOLDERS, folders_menu),
+    CHOICE(MSG_SYSTEM_CAPTURE, MSG_HELP_CAPTURE, &option_screen_capture_format, image_format, NULL),
+    ACTION(MSG_SYSTEM_DEFAULTS, MSG_HELP_DEFAULTS, ACTION_DEFAULTS))
+
+  system_options[3].action = ACTION_CAPTURE;
+  system_options[4].new_group = 1;
+
+  SET_MENU(folders,
+    ACTION(MSG_FOLDER_ROMS, MSG_HELP_FOLDER, ACTION_DIR_ROMS),
+    ACTION(MSG_FOLDER_SAVE, MSG_HELP_FOLDER, ACTION_DIR_SAVE),
+    ACTION(MSG_FOLDER_STATE, MSG_HELP_FOLDER, ACTION_DIR_STATE),
+    ACTION(MSG_FOLDER_CHEAT, MSG_HELP_FOLDER, ACTION_DIR_CHEAT),
+    ACTION(MSG_FOLDER_SNAP, MSG_HELP_FOLDER, ACTION_DIR_SNAP))
+
+  update_folders_menu();
+  menu_language = option_language;
+}
+
+/*----- Navigation -----*/
+
+static void open_menu(MenuType *menu)
+{
+  if (menu_depth < (MENU_LEVELS_MAX - 1))
+    menu_depth++;
+
+  menu_level[menu_depth].menu = menu;
+  menu_level[menu_depth].option = 0;
+  menu_just_opened = 1;
+}
+
+static void close_menu(void)
+{
+  if (menu_depth != 0)
+  {
+    menu_depth--;
+    menu_just_opened = 1;
+  }
+  else if (menu_has_no_game == 0)
+  {
+    menu_repeat = 0;
+  }
+}
+
+/*----- Actions -----*/
+
+static void free_menu_screens(void)
+{
+  free(preview_screen);
+  free(source_screen);
+  free(current_screen);
+  preview_screen = source_screen = current_screen = NULL;
+}
+
+static void close_gamepak(void)
+{
+  // It is the same without a game, except for the options that were only of the last one
+  if (picture_scope != 0)
+  {
+    set_picture_options(&all_games_picture);
+    picture_scope = 0;
+    update_picture_menu();
+  }
+
+  has_game_picture = 0;
+  gamepak_filename[0] = 0;
+  menu_game_title[0] = 0;
+  menu_has_no_game = 1;
+
+  memset(current_screen, 0x00, GBA_SCREEN_SIZE);
+  print_string_ext(MSG[MSG_NO_GAME], X_POS_CENTER, 74, COLOR_TITLE, BG_NO_FILL, current_screen, GBA_SCREEN_WIDTH);
+
+  // Black and white, the color options can stay
+  if (source_screen != NULL)
+    memcpy(source_screen, current_screen, GBA_SCREEN_SIZE);
+
+  menu_preview_is_old = 1;
+}
+
+static void reopen_gamepak_file(void)
+{
+  u32 i;
+
+  for (i = 0; i < 5; i++)
+  {
+    FILE_OPEN(gamepak_file_large, gamepak_filename_raw, READ);
+
+    if (FILE_CHECK_VALID(gamepak_file_large))
+      return;
+
+    sceKernelDelayThread(500 * 1000);
+  }
+
+  free_menu_screens();
+  error_msg(MSG[MSG_ERR_OPEN_GAMEPACK], CONFIRMATION_QUIT);
+  quit();
+}
+
+static void read_state_text(u32 slot, u16 *screen)
+{
+  char date[40];
+
+  get_savestate_filename(slot, filename_buffer);
+  get_savestate_info(filename_buffer, screen, date);
+  snprintf(state_text[slot], sizeof(state_text[slot]), "%d : %s", (int)slot, date);
+}
+
+static void load_game(void)
+{
+  const char *file_ext[] = { ".zip", ".gba", ".bin", ".agb", ".gbz", NULL };
+  char full_game_path[MAX_PATH];
+
+  save_game_config_file();
+
+  if (menu_has_no_game == 0)
+    update_backup_immediately();
+
+  if (load_file(file_ext, filename_buffer, dir_roms) != 0)
+    return;
+
+  const s32 load_result = load_gamepak(filename_buffer);
+
+  if (load_result < 0)
+  {
+    clear_screen(COLOR32_BLACK);
+    error_msg(MSG[(load_result == LOAD_ERROR_ZIP_SIZE) ? MSG_ERR_ZIP_SIZE : MSG_ERR_LOAD_GAMEPACK], CONFIRMATION_CONT);
+    close_gamepak();
+    return;
+  }
+
+  // The path of a recent game is complete. The others are in the current directory.
+  if ((filename_buffer[0] == '/') || (strstr(filename_buffer, ":/") != NULL))
+  {
+    strcpy(full_game_path, filename_buffer);
+  }
+  else if (getcwd(full_game_path, MAX_PATH) != NULL)
+  {
+    if (full_game_path[strlen(full_game_path) - 1] != '/')
+      strcat(full_game_path, "/");
+
+    strcat(full_game_path, filename_buffer);
+  }
+  else
+  {
+    sprintf(full_game_path, "%s/%s", dir_roms, filename_buffer);
+  }
+
+  add_recent_game(full_game_path);
+
+  // Clear what the last game left before loading the state
+  reset_gba();
+
+  if (option_auto_save_state != 0)
+    load_auto_resume_state();
+
+  reg[CHANGED_PC_STATUS] = 1;
+  menu_return_value = 1;
+  menu_repeat = 0;
+}
+
+static void load_cheats(void)
+{
+  const char *file_ext[] = { ".cht", NULL };
+  char load_filename[MAX_FILE];
+  u32 i;
+
+  if (load_file(file_ext, load_filename, dir_cheat) == -1)
+    return;
+
+  for (i = 0; i < MAX_CHEATS; i++)
+  {
+    cheats[i].cheat_active = 0;
+    cheats[i].cheat_name[0] = '\0';
+  }
+
+  add_cheats(load_filename);
+  update_cheats_menu();
+}
+
+static void choose_folder(char *folder, const char *ini_key)
+{
+  const char *no_ext[] = { NULL };
+  char path[MAX_PATH];
+
+  // Wherever the user ends is the folder
+  load_file(no_ext, path, folder);
+
+  if (getcwd(path, MAX_PATH) == NULL)
+    return;
+
+  if ((path[0] != 0) && (path[strlen(path) - 1] != '/'))
+    strcat(path, "/");
+
+  strcpy(folder, path);
+  save_dir_ini_entry(ini_key, path);
+  update_folders_menu();
+}
+
+static void save_screen_capture(void)
+{
+  if (menu_has_no_game != 0)
+    return;
+
+  scePowerLock(0);
+  set_cpu_clock(PSP_CLOCK_333);
+
+  if (option_screen_capture_format != 0)
+  {
+    get_snapshot_filename(filename_buffer, "bmp");
+    save_bmp(filename_buffer, current_screen);
+  }
+  else
+  {
+    get_snapshot_filename(filename_buffer, "png");
+    save_png(filename_buffer, current_screen);
+  }
+
+  set_cpu_clock(PSP_CLOCK_222);
+  scePowerUnlock(0);
+
+  menu_notice = MSG[MSG_NOTICE_CAPTURE];
+}
+
+static void run_state_action(u32 is_save)
+{
+  if (menu_has_no_game != 0)
+    return;
+
+  get_savestate_filename(savestate_slot, filename_buffer);
+
+  if (is_save != 0)
+    save_state(filename_buffer, current_screen);
+  else
+    load_state(filename_buffer);
+
+  menu_return_value = 1;
+  menu_repeat = 0;
+}
+
+static void run_menu_action(MENU_ACTION action)
+{
+  switch (action)
+  {
+    case ACTION_LOAD_STATE:
+      if (menu_has_no_game == 0)
+      {
+        action_loadstate();
+        menu_repeat = 0;
+      }
+      break;
+
+    case ACTION_SAVE_STATE:
+      if (menu_has_no_game == 0)
+      {
+        action_savestate();
+        menu_repeat = 0;
+      }
+      break;
+
+    case ACTION_STATE_SLOT:
+      run_state_action(menu_state_action);
+      break;
+
+    case ACTION_STATE_FILE:
+    {
+      const char *file_ext[] = { ".svs", NULL };
+
+      if ((load_file(file_ext, filename_buffer, dir_state) == 0) && (menu_has_no_game == 0))
+      {
+        load_state(filename_buffer);
+        menu_return_value = 1;
+        menu_repeat = 0;
+      }
+      break;
+    }
+
+    case ACTION_LOAD_GAME:
+      load_game();
+      break;
+
+    case ACTION_RETURN:
+      if (menu_has_no_game == 0)
+        menu_repeat = 0;
+      break;
+
+    case ACTION_RESET:
+      if (menu_has_no_game == 0)
+      {
+        reset_gba();
+        reg[CHANGED_PC_STATUS] = 1;
+        menu_return_value = 1;
+        menu_repeat = 0;
+      }
+      break;
+
+    case ACTION_QUIT:
+      free_menu_screens();
+      quit();
+      break;
+
+    case ACTION_LOAD_CHEATS:
+      load_cheats();
+      break;
+
+    case ACTION_CAPTURE:
+      save_screen_capture();
+      break;
+
+    case ACTION_DEFAULTS:
+      restore_defaults();
+      menu_has_changes = 1;
+      break;
+
+    case ACTION_DIR_ROMS:
+      choose_folder(dir_roms, "rom_directory");
+      create_cover_folder();
+      break;
+
+    case ACTION_DIR_SAVE:
+      choose_folder(dir_save, "save_directory");
+      break;
+
+    case ACTION_DIR_STATE:
+      choose_folder(dir_state, "save_state_directory");
+      break;
+
+    case ACTION_DIR_CHEAT:
+      choose_folder(dir_cheat, "cheat_directory");
+      break;
+
+    case ACTION_DIR_SNAP:
+      choose_folder(dir_snap, "snapshot_directory");
+      break;
+
+    case ACTION_NONE:
+      break;
+  }
+}
+
+/*----- Drawing -----*/
+
+static void draw_analog_pad_range(void)
+{
+  #define PAD_RANGE (255 >> 1)
+  #define BASE_X (MENU_IMAGE_X + ((GBA_SCREEN_WIDTH  - PAD_RANGE) >> 1))
+  #define BASE_Y (MENU_IMAGE_Y + ((GBA_SCREEN_HEIGHT - PAD_RANGE) >> 1))
+
+  SceCtrlData ctrl_data;
+  char print_buffer[40];
+  u32 near = 20 + (option_analog_sensitivity * 10);
+  u32 far = 255 - near;
+  u32 lx, ly;
+
+  sceCtrlPeekBufferPositive(&ctrl_data, 1);
+  lx = ctrl_data.Lx;
+  ly = ctrl_data.Ly;
+
+  draw_box_alpha(MENU_IMAGE_X, MENU_IMAGE_Y, MENU_IMAGE_X + GBA_SCREEN_WIDTH - 1, MENU_IMAGE_Y + GBA_SCREEN_HEIGHT - 1, 0xBF000000);
+
+  sprintf(print_buffer, "X %3d  Y %3d", (int)lx, (int)ly);
+  print_string(print_buffer, MENU_IMAGE_X + 6, MENU_IMAGE_Y + 2, COLOR15_WHITE, BG_NO_FILL);
+
+  if (lx < near)
+    print_string(FONT_CURSOR_LEFT, BASE_X - (FONTWIDTH << 1), BASE_Y + ((PAD_RANGE - FONTHEIGHT) >> 1), COLOR15_WHITE, BG_NO_FILL);
+
+  if (lx > far)
+    print_string(FONT_CURSOR_RIGHT, BASE_X + PAD_RANGE, BASE_Y + ((PAD_RANGE - FONTHEIGHT) >> 1), COLOR15_WHITE, BG_NO_FILL);
+
+  if (ly < near)
+    print_string(FONT_CURSOR_UP, BASE_X + (PAD_RANGE >> 1) - FONTWIDTH, BASE_Y - FONTHEIGHT, COLOR15_WHITE, BG_NO_FILL);
+
+  if (ly > far)
+    print_string(FONT_CURSOR_DOWN, BASE_X + (PAD_RANGE >> 1) - FONTWIDTH, BASE_Y + PAD_RANGE, COLOR15_WHITE, BG_NO_FILL);
+
+  lx >>= 1;
+  ly >>= 1;
+  near >>= 1;
+  far >>= 1;
+
+  draw_box_line(BASE_X, BASE_Y, BASE_X + PAD_RANGE, BASE_Y + PAD_RANGE, COLOR15_WHITE);
+
+  // dead zone
+  draw_box_alpha(BASE_X + near, BASE_Y + near, BASE_X + far, BASE_Y + far, 0x5F000000 | 255);
+  draw_box_line(BASE_X + near, BASE_Y + near, BASE_X + far, BASE_Y + far, COLOR_ACCENT);
+
+  // pointer
+  draw_box_line(BASE_X + lx - 2, BASE_Y + ly - 2, BASE_X + lx + 2, BASE_Y + ly + 2, COLOR15_WHITE);
+  draw_hline(BASE_X + lx - 5, BASE_X + lx + 5, BASE_Y + ly, COLOR15_WHITE);
+  draw_vline(BASE_X + lx, BASE_Y + ly - 5, BASE_Y + ly + 5, COLOR15_WHITE);
+}
+
+// The picture at the right: the game, a state, or the game with the options of now.
+// Can use the whole draw buffer, so call it before drawing the menu.
+
+static u16 *update_menu_image(MenuType *menu, MenuOptionType *option)
+{
+  if ((option->action == ACTION_STATE_SLOT) || (option->action == ACTION_LOAD_STATE) || (option->action == ACTION_SAVE_STATE))
+  {
+    if (preview_slot != (s32)savestate_slot)
+    {
+      read_state_text(savestate_slot, preview_screen);
+      preview_slot = savestate_slot;
+      menu_preview_is_old = 1;
+    }
+
+    return preview_screen;
+  }
+
+  if (((menu == &picture_menu) || (menu == &balance_menu)) && (source_screen != NULL))
+  {
+    if (menu_preview_is_old != 0)
+    {
+      draw_screen_with_options(source_screen, preview_screen);
+      preview_slot = -1;
+      menu_preview_is_old = 0;
+    }
+
+    return preview_screen;
+  }
+
+  return current_screen;
+}
+
+// "Name : value" are two texts. Returns the value, or NULL.
+
+static char *split_option_text(char *text)
+{
+  char *value = strstr(text, " : ");
+  u32 length;
+
+  if (value == NULL)
+    return NULL;
+
+  *value = 0;
+
+  for (length = strlen(text); (length > 0) && (text[length - 1] == ' '); length--)
+    text[length - 1] = 0;
+
+  return value + 3;
+}
+
+static void draw_menu_path(char *path, u32 size)
+{
+  u32 length = snprintf(path, size, "/ %s", MSG[MSG_MENU_TITLE]);
+  u32 i;
+
+  for (i = 0; (i < menu_depth) && (length < size); i++)
+    length += snprintf(path + length, size - length, " / %s", menu_level[i].menu->options[menu_level[i].option].text);
+}
+
+// The options that are harder to understand explain the value that they have
+
+static const char *get_option_help(const MenuOptionType *option)
+{
+  if (option->help == MSG_HELP_CLOCK)
+    return MSG[(*(option->value) == PSP_CLOCK_AUTO) ? MSG_HELP_CLOCK_AUTO : MSG_HELP_CLOCK];
+
+  if ((option->help == MSG_HELP_SCOPE) || (option->help == MSG_HELP_FRAMESKIP) || (option->help == MSG_HELP_SIZE) || (option->help == MSG_HELP_BLEND))
+    return MSG[option->help + *(option->value)];
+
+  if ((option->help == MSG_HELP_SHORTCUT) && (*(option->value) == SHORTCUT_FAST_FORWARD))
+    return MSG[MSG_HELP_SHORTCUT_FAST];
+
+  return MSG[option->help];
+}
+
+static void draw_menu(MenuType *menu, u32 selected, u16 *image, const char *time_str, const char *batt_str, u16 color_batt)
+{
+  MenuOptionType *option = menu->options;
+  char text[160];
+  char title[80];
+  const char *confirm = (option_button_mapping == 0) ? KEY_CIRCLE : KEY_CROSS;
+  const char *cancel  = (option_button_mapping == 0) ? KEY_CROSS : KEY_CIRCLE;
+  u16 y = MENU_LIST_Y;
+  u16 x = 10;
+  u32 i;
+
+  draw_menu_path(text, sizeof(text));
+  draw_menu_frame(text, time_str, batt_str, color_batt);
+
+  title[0] = 0;
+
+  for (i = 0; i < menu->num_options; i++, option++)
+  {
+    char slot_text[24];
+    char level_text[12];
+    const char *label = text;
+    char *value;
+
+    if (option->new_group != 0)
+    {
+      draw_menu_separator(y + 2);
+      y += MENU_GROUP_GAP;
+    }
+
+    // The names of cheats and the dates of states have no format
+    snprintf(text, sizeof(text), "%s", option->text);
+
+    if ((menu != &cheats_menu) || (i >= 10))
+    {
+      if ((option->value != NULL) && (option->value_names != NULL))
+        snprintf(text, sizeof(text), option->text, option->value_names[*(option->value)]);
+      else if (option->is_centered != 0)
+      {
+        const s32 level = (((s32)*(option->value) - option->min) / (s32)option->step) - (s32)(option->num_values / 2);
+
+        snprintf(level_text, sizeof(level_text), (level != 0) ? "%+d" : "%d", (int)level);
+        snprintf(text, sizeof(text), option->text, level_text);
+      }
+      else if ((option->value != NULL) && (menu != &states_menu))
+        snprintf(text, sizeof(text), option->text, *(option->value));
+
+      value = split_option_text(text);
+    }
+    else
+    {
+      value = (option->value != NULL) ? (char *)option->value_names[*(option->value)] : NULL;
+    }
+
+    if ((menu == &states_menu) && (i < 10) && (i == selected))
+    {
+      snprintf(slot_text, sizeof(slot_text), "%s %d", MSG[(menu_state_action != 0) ? MSG_SAVE : MSG_LOAD], (int)i);
+      label = slot_text;
+    }
+
+    if (i == selected)
+      snprintf(title, sizeof(title), "%s", label);
+
+    draw_menu_row(y, label, value, (option->sub_menu != NULL) ? ROW_SUBMENU : ((option->value != NULL) ? ROW_CHOICE : ROW_PLAIN), i == selected);
+    y += MENU_ROW_HEIGHT;
+  }
+
+  option = &menu->options[selected];
+
+  if (menu_notice != NULL)
+    snprintf(title, sizeof(title), "%s", menu_notice);
+
+  draw_menu_image(image);
+
+  if (menu == &analog_menu)
+    draw_analog_pad_range();
+
+  if ((option->action == ACTION_LOAD_STATE) || (option->action == ACTION_SAVE_STATE))
+  {
+    // With the date of the state
+    char *date;
+
+    snprintf(title, sizeof(title), "%s", state_text[savestate_slot]);
+    date = split_option_text(title);
+    snprintf(text, sizeof(text), "%s\n%s", MSG[option->help], (date != NULL) ? date : "");
+    draw_menu_info((menu_has_no_game == 0) ? menu_game_title : MSG[MSG_NO_GAME], text);
+  }
+  else if ((option->action == ACTION_RETURN) && (menu_has_no_game == 0))
+  {
+    draw_menu_info(menu_game_title, MSG[option->help]);
+  }
+  else
+  {
+    draw_menu_info(title, (menu_notice != NULL) ? "" : get_option_help(option));
+  }
+
+  if (option->value != NULL)
+    x = draw_menu_key(x, KEY_LEFT_RIGHT, MSG[MSG_KEY_CHANGE]);
+
+  if (option->sub_menu != NULL)
+    x = draw_menu_key(x, confirm, MSG[MSG_KEY_OPEN]);
+  else if (option->action != ACTION_NONE)
+    x = draw_menu_key(x, confirm, MSG[MSG_KEY_SELECT]);
+
+  if (((menu == &picture_menu) || (menu == &balance_menu)) && (source_screen != NULL))
+    x = draw_menu_key(x, KEY_SQUARE, MSG[MSG_KEY_FULL_SCREEN]);
+
+  if (menu_depth != 0)
+  {
+    x = draw_menu_key(x, cancel, MSG[MSG_KEY_BACK]);
+  }
+  else
+  {
+    if (menu_has_no_game == 0)
+      x = draw_menu_key(x, cancel, MSG[MSG_KEY_RETURN]);
+
+    x = draw_menu_key(x, "L", MSG[MSG_KEY_GAMES]);
+    x = draw_menu_key(x, "R", MSG[MSG_KEY_STATES]);
+  }
+
+  // PSP controller - hold
+  if (get_pad_input(PSP_CTRL_HOLD) != 0)
+    print_string(FONT_KEY_ICON, 404, 257, COLOR15_YELLOW, BG_NO_FILL);
+}
+
+static void change_option(MenuOptionType *option, s32 step)
+{
+  s32 position;
+
+  if (option->value == NULL)
+    return;
+
+  position = ((s32)*(option->value) - option->min) / (s32)option->step;
+  position += step;
+
+  // Long lists stop at the ends. The rest go round.
+  if ((position < 0) || (position >= (s32)option->num_values))
+  {
+    if ((option->value_names == NULL) && (option->num_values > 10))
+      return;
+
+    position = (position + option->num_values) % option->num_values;
+  }
+
+  *(option->value) = option->min + (position * option->step);
+  menu_has_changes = 1;
+
+  if (option->changed != NULL)
+    option->changed();
 }
 
 u32 menu(void)
 {
-  // Auto-save state before entering menu (only if auto save/load is enabled)
-  if (option_auto_save_state != 0) {
-    save_auto_resume_state();
-  }
-  
-  // Use the same debug log as HOME button
-  /*FILE *debug_log = fopen("toadgba_debug.log", "a");
-  if (debug_log) {
-    fprintf(debug_log, "DEBUG: menu() function entry point\n");
-    fprintf(debug_log, "DEBUG: overlay_menu_global address: %p\n", &overlay_menu_global);
-    fprintf(debug_log, "DEBUG: overlay_options_global address: %p\n", overlay_options_global);
-    fprintf(debug_log, "DEBUG: overlay_name_options address: %p\n", overlay_name_options);
-    fflush(debug_log);
-    fclose(debug_log);
-  }*/
-
-	int id_language;
-  u32 i;
-
-  static u32 repeat;      repeat = 1;
-  static u32 return_value; return_value = 0;
-
-  static u32 first_load;  first_load = 0;
-
-  GUI_ACTION_TYPE gui_action;
-  SceCtrlData ctrl_data;
-
-  static char game_title[MAX_FILE];
-  static u16 *screen_image_ptr;  screen_image_ptr = NULL;
-  static u16 *current_screen;    current_screen   = NULL;
-  static u16 *savestate_screen;  savestate_screen = NULL;
-
-  static u32 savestate_action;   savestate_action = 0;
-  static char savestate_timestamps[10][40];
-
   char time_str[40];
   char batt_str[40];
   u16 color_batt_life = COLOR_BATT_NORMAL;
-  static u32 counter;  counter = 0;
-
-  static char filename_buffer[MAX_PATH];
-  static char line_buffer[80];
-
-  static char cheat_format_str[MAX_CHEATS][25*4];
-
-  static MenuType *current_menu;
-  static MenuOptionType *current_option;
-  MenuOptionType *display_option;
-
-  static u32 menu_init_flag;
-  menu_init_flag = 0;
-
-  static u32 current_option_num;
-  current_option_num = 0;
-  u32 menu_main_option_num = 0;
-
-
-  const char *yes_no_options[] =
-  {
-    MSG[MSG_NO],
-    MSG[MSG_YES]
-  };
-  
-  // Only do this initialization once
-  static int menu_initialized = 0;
-  if (!menu_initialized) {
-    
-    // Set up global yes/no options first
-    global_yes_no_options[0] = MSG[MSG_NO];
-    global_yes_no_options[1] = MSG[MSG_YES];
-    
-    // Set up overlay menu with MSG and global yes_no_options now available
-    init_overlay_menu_late();
-    overlay_options_global[1].options = (void*)global_yes_no_options;
-    
-    menu_initialized = 1;
-  }
-
-  const char *enable_disable_options[] =
-  {
-    MSG[MSG_DISABLED],
-    MSG[MSG_ENABLED]
-  };
-
-  const char *on_off_options[] =
-  {
-    MSG[MSG_OFF],
-    MSG[MSG_ON]
-  };
-
-  const char *filter_options[] =
-  {
-    MSG[MSG_OFF],
-    MSG[MSG_ON],
-    "Sharp Bilinear"
-  };
-
-  const char *scale_options[] =
-  {
-    MSG[MSG_SCN_SCALED_NONE],
-    MSG[MSG_SCN_SCALED_X15_GU],
-    MSG[MSG_SCN_SCALED_X15_SW],
-    MSG[MSG_SCN_SCALED_USER]
-  };
-
-  const char *frameskip_options[] =
-  {
-    MSG[MSG_AUTO],
-    MSG[MSG_MANUAL],
-    MSG[MSG_OFF],
-    MSG[MSG_SMART]
-  };
-
-  const char *color_correction_options[] =
-  {
-    MSG[MSG_OFF],
-    "GPSP",
-    "Retro",
-    "AGS-101 (SP)",
-    "LCD dim (GBA)"
-  };
-
-  const char *button_mapping_options[] =
-  {
-    "X/O",
-    "O/X"
-  };
-
-  const char *stack_optimize_options[] =
-  {
-    MSG[MSG_OFF],
-    MSG[MSG_AUTO]
-  };
-
-  const char *update_backup_options[] =
-  {
-    MSG[MSG_EXITONLY],
-    MSG[MSG_AUTO]
-  };
-
-
-  const char *sound_volume_options[] =
-  {
-    "0%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%"
-  };
-
-  const char *clock_speed_options[] =
-  {
-    "222MHz", "266MHz", "300MHz", "333MHz"
-  };
-
-  const char *image_format_options[] =
-  {
-    "PNG", "BMP"
-  };
-
-  const char *language_options[] =
-  {
-    MSG[MSG_LANG_JAPANESE], MSG[MSG_LANG_ENGLISH]
-  };
-
-  const char *aspect_ratio_options[] =
-  {
-    "Core Provided (3:2)", "Zoom (Fill Screen)", "Stretch (Full PSP)", "4:3 Pillarbox"
-  };
-
-  // Since we can't add messages to the message system, use direct string pointers cast as message indices
-  // This is a hack but avoids breaking the message system alignment
-  const char aspect_ratio_label[] = "Aspect Ratio: %s";
-  const char aspect_ratio_help[] = "Left/Right: Select aspect ratio";
-
-  // Dynamic overlay options will be updated by scan_overlay_files()
-  // overlay_name_options is now a global variable
-
-  const char *optimization_level_options_local[] =
-  {
-    "Maximum Accuracy", "Safe Optimizations", "Moderate Performance", "Maximum Performance"
-  };
-
-  const char *gamepad_config_buttons[] =
-  {
-    "Up", 
-    "Down",
-    "Left",
-    "Right",
-    "A",
-    "B",
-    "L",
-    "R",
-    "START",
-    "SELECT",
-    "menu",
-    "fast forward",
-    "load state",
-    "save state",
-    "RAPID FIRE A",
-    "RAPID FIRE B",
-    "RAPID FIRE L",
-    "RAPID FIRE R",
-    "show fps",
-    "none"
-  };
-
-  auto void choose_menu(MenuType *new_menu);
-  auto void choose_prev_menu(void);
-  auto void restore_defaults(void);
-
-  auto void menu_init(void);
-  auto void menu_term(void);
-  auto void menu_exit(void);
-  auto void menu_quit(void);
-  auto void menu_reset(void);
-  auto void menu_suspend(void);
-
-  auto void menu_screen_capture(void);
-
-  auto void menu_change_state(void);
-  auto void menu_select_savestate(void);
-  auto void menu_save_state(void);
-  auto void menu_load_state(void);
-  auto void menu_load_state_file(void);
-
-  auto void menu_default(void);
-  auto void menu_load_cheat_file(void);
-  auto void submenu_cheats_misc(void);
-
-  auto void menu_load_file(void);
-  auto void browse_dir_roms(void);
-  auto void browse_dir_save(void);
-  auto void browse_dir_state(void);
-  auto void browse_dir_cheat(void);
-  auto void browse_dir_snap(void);
-
-  auto void submenu_emulator(void);
-  auto void submenu_gamepad(void);
-  auto void submenu_analog(void);
-  auto void submenu_savestate(void);
-  auto void submenu_main(void);
-  auto void reload_cheats_page(void);
-
-  auto void draw_analog_pad_range(void);
-  auto void load_savestate_timestamps(void);
-
-  auto void gamepak_file_none(void);
-  auto void gamepak_file_reopen(void);
-
-  void menu_init(void)
-  {
-    menu_init_flag = 1;
-    scan_overlay_files();
-  }
-
-  void menu_term(void)
-  {
-    screen_image_ptr = NULL;
-
-    if (savestate_screen != NULL)
-    {
-      free(savestate_screen);
-      savestate_screen = NULL;
-    }
-
-    if (current_screen != NULL)
-    {
-      free(current_screen);
-      current_screen = NULL;
-    }
-  }
-
-  void menu_exit(void)
-  {
-    if (!first_load)
-      repeat = 0;
-  }
-
-  void menu_quit(void)
-  {
-    menu_term();
-    quit();
-  }
-
-  void menu_reset(void)
-  {
-    if (!first_load)
-    {
-      reset_gba();
-      reg[CHANGED_PC_STATUS] = 1;
-
-      return_value = 1;
-      repeat = 0;
-    }
-  }
-
-  void menu_suspend(void)
-  {
-    save_game_config_file();
-
-    if (!first_load)
-      update_backup_immediately();
-
-    scePowerTick(0);
-    scePowerRequestSuspend();
-  }
-
-  void menu_load_file(void)
-  {
-    const char *file_ext[] = { ".zip", ".gba", ".bin", ".agb", ".gbz", NULL };
-
-    save_game_config_file();
-
-    if (!first_load)
-      update_backup_immediately();
-
-    if (load_file(file_ext, filename_buffer, dir_roms) == 0)
-    {
-      if (load_gamepak(filename_buffer) < 0)
-      {
-        clear_screen(COLOR32_BLACK);
-        error_msg(MSG[MSG_ERR_LOAD_GAMEPACK], CONFIRMATION_CONT);
-
-        gamepak_file_none();
-
-        menu_init();
-        choose_menu(current_menu);
-        counter = 0;
-
-        return;
-      }
-
-      // Track recently played game with full path.
-      // For normal picks load_file() already chdir'd into the game directory,
-      // so getcwd() gives us a reliable absolute path — no dependency on
-      // dir_roms having (or not having) a trailing slash.
-      char full_game_path[MAX_PATH];
-      if (filename_buffer[0] == '/' || strstr(filename_buffer, ":/")) {
-        // Recent game re-selected: filename_buffer already contains the full path.
-        strcpy(full_game_path, filename_buffer);
-      } else {
-        // Normal pick: cwd is the directory that contains the selected file.
-        if (getcwd(full_game_path, MAX_PATH) != NULL) {
-          u32 len = strlen(full_game_path);
-          if (full_game_path[len - 1] != '/') { full_game_path[len] = '/'; full_game_path[len + 1] = '\0'; }
-          strcat(full_game_path, filename_buffer);
-        } else {
-          // getcwd failed — fall back to dir_roms (best effort)
-          sprintf(full_game_path, "%s/%s", dir_roms, filename_buffer);
-        }
-      }
-      add_recent_game(full_game_path);
-
-      // Always reset GBA first when loading a new game to clear previous state
-      reset_gba();
-      
-      // Check if we should load auto-save state after reset
-      if (option_auto_save_state != 0) {
-        // Try to load auto-save state for this game
-        if (load_auto_resume_state() == 0) {
-          // Auto-save loaded successfully
-        }
-      }
-      reg[CHANGED_PC_STATUS] = 1;
-
-      return_value = 1;
-      repeat = 0;
-    }
-    else
-    {
-      menu_init();
-      choose_menu(current_menu);
-      counter = 0;
-    }
-  }
-
-  // Helper: let user browse to a directory and update dir_var + dir.ini.
-  // Intentionally minimal — no calls to other nested functions (menu_init,
-  // choose_menu) to avoid nested-trampoline chains that crash PSP/MIPS.
-  // Navigate with D-pad, enter dirs with O/X, exit with Triangle to confirm.
-  void browse_for_dir(char *dir_var, const char *ini_key)
-  {
-    const char *no_ext[] = { NULL };
-    char dummy[MAX_PATH];
-    dummy[0] = '\0';
-
-    // Pass dir_var directly as the starting directory.
-    // load_file will chdir into it; we read the final cwd afterwards.
-    load_file(no_ext, dummy, dir_var);
-
-    // Save wherever the user ended up (even if they pressed EXIT/cancel —
-    // they navigated there intentionally, so we treat it as the selection).
-    char new_dir[MAX_PATH];
-    if (getcwd(new_dir, MAX_PATH) != NULL) {
-      u32 len = strlen(new_dir);
-      if (len > 0 && new_dir[len - 1] != '/') {
-        new_dir[len]     = '/';
-        new_dir[len + 1] = '\0';
-      }
-      strcpy(dir_var, new_dir);
-      save_dir_ini_entry(ini_key, new_dir);  // non-nested static helper
-    }
-    // Return to the menu loop — no choose_menu needed; the loop continues
-    // with current_menu still set to the directories submenu.
-  }
-
-  void browse_dir_roms(void)  { browse_for_dir(dir_roms,  "rom_directory"); }
-  void browse_dir_save(void)  { browse_for_dir(dir_save,  "save_directory"); }
-  void browse_dir_state(void) { browse_for_dir(dir_state, "save_state_directory"); }
-  void browse_dir_cheat(void) { browse_for_dir(dir_cheat, "cheat_directory"); }
-  void browse_dir_snap(void)  { browse_for_dir(dir_snap,  "snapshot_directory"); }
-
-  void menu_screen_capture(void)
-  {
-    if (!first_load)
-    {
-      scePowerLock(0);
-      set_cpu_clock(PSP_CLOCK_333);
-
-      if (option_screen_capture_format != 0)
-      {
-        get_snapshot_filename(filename_buffer, "bmp");
-        save_bmp(filename_buffer, current_screen);
-      }
-      else
-      {
-        get_snapshot_filename(filename_buffer, "png");
-        save_png(filename_buffer, current_screen);
-      }
-
-      set_cpu_clock(PSP_CLOCK_222);
-      scePowerUnlock(0);
-    }
-  }
-
-  void menu_change_state(void)
-  {
-    get_savestate_filename(savestate_slot, filename_buffer);
-    get_savestate_info(filename_buffer, savestate_screen, line_buffer);
-    sprintf(savestate_timestamps[savestate_slot], "%d: %s", (int)savestate_slot, line_buffer);
-
-    screen_image_ptr = savestate_screen;
-  }
-
-  void menu_save_state(void)
-  {
-    if (!first_load)
-    {
-      get_savestate_filename(savestate_slot, filename_buffer);
-      save_state(filename_buffer, current_screen);
-
-      get_savestate_info(filename_buffer, savestate_screen, line_buffer);
-      sprintf(savestate_timestamps[savestate_slot], "%d: %s", (int)savestate_slot, line_buffer);
-      
-      // Return to game after saving state
-      return_value = 1;
-      repeat = 0;
-    }
-  }
-
-  void menu_load_state(void)
-  {
-    if (!first_load)
-    {
-      get_savestate_filename(savestate_slot, filename_buffer);
-      load_state(filename_buffer);
-
-      return_value = 1;
-      repeat = 0;
-    }
-  }
-
-  void menu_select_savestate(void)
-  {
-    if (savestate_action != 0)
-      menu_save_state();
-    else
-      menu_load_state();
-  }
-
-  void menu_load_state_file(void)
-  {
-    const char *file_ext[] = { ".svs", NULL };
-
-    if ((load_file(file_ext, filename_buffer, dir_state) == 0) && !first_load)
-    {
-      load_state(filename_buffer);
-      return_value = 1;
-      repeat = 0;
-    }
-    else
-    {
-      menu_init();
-      choose_menu(current_menu);
-      counter = 0;
-    }
-  }
-
-  void menu_default(void)
-  {
-	option_screen_scale = SCALED_X15_GU;
-	option_screen_mag = 170;
-	option_screen_filter = FILTER_BILINEAR;
-	option_compatibility_mode = 0; // Default to fast mode
-	option_button_mapping = 0; // Default to X/O mapping
-	option_resume_on_boot = 0; // Default to off
-	option_auto_save_state = 0; // Default to off
-	psp_fps_debug = 0;
-	option_frameskip_type = FRAMESKIP_SMART;
-	option_frameskip_value = 3;
-	option_clock_speed = PSP_CLOCK_333;
-	option_sound_volume = 10;
-	option_stack_optimize = 1;
-	option_boot_mode = 0;
-	option_update_backup = 1;		//auto
-	option_screen_capture_format = 0;
-	option_enable_analog = 0;
-	option_analog_sensitivity = 4;
-
-	// Default to English regardless of PSP system language
-	option_language = 1;
-
-	// Get system language setting (kept for reference but we default to English)
-	int id_language;
-	sceUtilityGetSystemParamInt(PSP_SYSTEMPARAM_ID_INT_LANGUAGE, &id_language);
-	// Map PSP system language to our supported languages
-	// 0 = Japanese, 1 = English, others default to English
-	if (id_language == 0)
-		option_language = 0;  // Japanese
-	else
-		option_language = 1;  // English (default for all other languages)
-
-  }
-
-  void menu_load_cheat_file(void)
-  {
-    const char *file_ext[] = { ".cht", NULL };
-    char load_filename[MAX_FILE];
-
-    if(load_file(file_ext, load_filename, dir_cheat) != -1)
-    {
-
-	  u32 i,j;
-      for(j = 0; j < MAX_CHEATS; j++)
-      {
-        cheats[j].cheat_active = 0;
-        cheats[j].cheat_name[0] = '\0';
-      }
-
-      add_cheats(load_filename);
-      for(i = 0; i < MAX_CHEATS; i++)
-      {
-
-        if(i >= num_cheats)
-        {
-          sprintf(cheat_format_str[i], MSG[MSG_CHEAT_MENU_NON_LOAD], i);
-        }
-        else
-        {
-          sprintf(cheat_format_str[i], MSG[MSG_CHEAT_MENU_0], i, cheats[i].cheat_name);
-        }
-      }
-	  //menu_cheat_page = 0;
-      choose_menu(current_menu);
-    }
-    else
-    {
-      choose_menu(current_menu);
-    }
-  }
-
-  // scan_overlay_files is now defined globally above
-
-  #define DRAW_TITLE(title)                                                   \
-   sprintf(line_buffer, "%s %s", FONT_GBA_ICON, MSG[title]);                  \
-   print_string(line_buffer, 6, 2, COLOR_HELP_TEXT, BG_NO_FILL);              \
-
-  #define DRAW_TITLE_PSP(title)                                                   \
-   sprintf(line_buffer, "%s %s", FONT_PSP_ICON, MSG[title]);                  \
-   print_string(line_buffer, 6, 2, COLOR_HELP_TEXT, BG_NO_FILL);              \
-
-  #define DRAW_TITLE_SAVESTATE(title)                                                   \
-   sprintf(line_buffer, "%s %s", FONT_MSC_ICON, MSG[title]);                  \
-   print_string(line_buffer, 6, 2, COLOR_HELP_TEXT, BG_NO_FILL);              \
-
-
-  #define DRAW_TITLE_GBK(title)                                                   \
-   sprintf(line_buffer, "%s %s", FONT_GBA_ICON_GBK, MSG[title]);                  \
-   print_string_gbk(line_buffer, 6, 2, COLOR_HELP_TEXT, BG_NO_FILL);              \
-
-  #define DRAW_TITLE_PSP_GBK(title)                                                   \
-   sprintf(line_buffer, "%s %s", FONT_PSP_ICON_GBK, MSG[title]);                  \
-   print_string_gbk(line_buffer, 6, 2, COLOR_HELP_TEXT, BG_NO_FILL);              \
-
-  #define DRAW_TITLE_SAVESTATE_GBK(title)                                                   \
-   sprintf(line_buffer, "%s %s", FONT_MSC_ICON_GBK, MSG[title]);                  \
-   print_string_gbk(line_buffer, 6, 2, COLOR_HELP_TEXT, BG_NO_FILL);              \
-
-  #define DRAW_TITLE_OPT_GBK(title)                                                   \
-   sprintf(line_buffer, "%s %s", FONT_OPT_ICON_GBK, MSG[title]);                  \
-   print_string_gbk(line_buffer, 6, 2, COLOR_HELP_TEXT, BG_NO_FILL);              \
-
-  #define DRAW_TITLE_PAD_GBK(title)                                                   \
-   sprintf(line_buffer, "%s %s", FONT_PAD_ICON_GBK, MSG[title]);                  \
-   print_string_gbk(line_buffer, 6, 2, COLOR_HELP_TEXT, BG_NO_FILL);              \
-
-  void submenu_emulator(void)
-  {
-    DRAW_TITLE_OPT_GBK(MSG_OPTION_MENU_TITLE);
-  }
-
-
-  void submenu_cheats_misc(void)
-  {
-    DRAW_TITLE_PSP_GBK(MSG_CHEAT_MENU_TITLE);
-  }
-
-  void submenu_gamepad(void)
-  {
-    DRAW_TITLE_PAD_GBK(MSG_PAD_MENU_TITLE);
-    
-  }
-
-  void submenu_analog(void)
-  {
-    DRAW_TITLE_PAD_GBK(MSG_A_PAD_MENU_TITLE);
-
-    
-    draw_analog_pad_range();
-  }
-
-  void submenu_savestate(void)
-  {
-    DRAW_TITLE_SAVESTATE_GBK(MSG_STATE_MENU_TITLE);
-
-    if (menu_init_flag != 0)
-    {
-      savestate_action = 0;
-      menu_change_state();
-
-      current_option_num = savestate_slot;
-      current_option = current_menu->options + current_option_num;
-
-      menu_init_flag = 0;
-    }
-
-    if (current_option_num < 10)
-    {
-      if (savestate_slot != current_option_num)
-      {
-        savestate_slot = current_option_num;
-        menu_change_state();
-      }
-	print_string(MSG[savestate_action ? MSG_SAVE : MSG_LOAD], MENU_LIST_POS_X + ((strlen(savestate_timestamps[0]) + 1) * FONTWIDTH), (current_option_num * FONTHEIGHT) + 28, COLOR_ACTIVE_ITEM, BG_NO_FILL);
-    }
-  }
-
-  void submenu_main(void)
-  {
-    DRAW_TITLE_GBK(MSG_MAIN_MENU_TITLE);
-
-    if (menu_init_flag != 0)
-    {
-      screen_image_ptr = current_screen;
-
-      current_option_num = menu_main_option_num;
-      current_option = current_menu->options + current_option_num;
-
-      menu_init_flag = 0;
-    }
-
-    if (menu_main_option_num != current_option_num)
-      menu_main_option_num = current_option_num;
-  }
-
-  void draw_analog_pad_range(void)
-  {
-    char print_buffer[40];
-    u32 lx, ly;
-    u32 analog_sensitivity, inv_analog_sensitivity;
-
-    #define PAD_RANGE (255 >> 1)
-    #define BASE_X (SCREEN_IMAGE_POS_X + ((GBA_SCREEN_WIDTH  - PAD_RANGE) >> 1))
-    #define BASE_Y (SCREEN_IMAGE_POS_Y + ((GBA_SCREEN_HEIGHT - PAD_RANGE) >> 1))
-
-    sceCtrlPeekBufferPositive(&ctrl_data, 1);
-    lx = ctrl_data.Lx;
-    ly = ctrl_data.Ly;
-
-    analog_sensitivity = 20 + (option_analog_sensitivity * 10);
-    inv_analog_sensitivity = 255 - analog_sensitivity;
-
-    draw_box_alpha(SCREEN_IMAGE_POS_X, SCREEN_IMAGE_POS_Y, SCREEN_IMAGE_POS_X + GBA_SCREEN_WIDTH - 1, SCREEN_IMAGE_POS_Y + GBA_SCREEN_HEIGHT - 1, 0xBF000000);
-
-    sprintf(print_buffer, "Lx:%3d Ly:%3d", (int)lx, (int)ly);
-    print_string(print_buffer, SCREEN_IMAGE_POS_X + 6, SCREEN_IMAGE_POS_Y + 2, COLOR15_WHITE, BG_NO_FILL);
-
-    if (lx < analog_sensitivity)
-      print_string(FONT_CURSOR_LEFT, BASE_X - (FONTWIDTH << 1), BASE_Y + ((PAD_RANGE - FONTHEIGHT) >> 1), COLOR15_WHITE, BG_NO_FILL);
-
-    if (lx > inv_analog_sensitivity)
-      print_string(FONT_CURSOR_RIGHT, BASE_X + PAD_RANGE, BASE_Y + ((PAD_RANGE - FONTHEIGHT) >> 1), COLOR15_WHITE, BG_NO_FILL);
-
-    if (ly < analog_sensitivity)
-      print_string(FONT_CURSOR_UP, BASE_X + (PAD_RANGE >> 1) - FONTWIDTH, BASE_Y - FONTHEIGHT, COLOR15_WHITE, BG_NO_FILL);
-
-    if (ly > inv_analog_sensitivity)
-      print_string(FONT_CURSOR_DOWN, BASE_X + (PAD_RANGE >> 1) - FONTWIDTH, BASE_Y + PAD_RANGE, COLOR15_WHITE, BG_NO_FILL);
-
-    lx >>= 1;
-    ly >>= 1;
-    analog_sensitivity >>= 1;
-    inv_analog_sensitivity >>= 1;
-
-    draw_box_line(BASE_X, BASE_Y, BASE_X + PAD_RANGE, BASE_Y + PAD_RANGE, COLOR15_WHITE);
-
-    // dead zone
-    draw_box_alpha(BASE_X + analog_sensitivity, BASE_Y + analog_sensitivity, BASE_X + inv_analog_sensitivity, BASE_Y + inv_analog_sensitivity, 0x5F000000 | 255);
-    draw_box_line(BASE_X + analog_sensitivity, BASE_Y + analog_sensitivity, BASE_X + inv_analog_sensitivity, BASE_Y + inv_analog_sensitivity, COLOR15_RED);
-
-    // pointer
-    draw_box_line(BASE_X + lx - 2, BASE_Y + ly - 2, BASE_X + lx + 2, BASE_Y + ly + 2, COLOR15_WHITE);
-    draw_hline(BASE_X + lx - 5, BASE_X + lx + 5, BASE_Y + ly, COLOR15_WHITE);
-    draw_vline(BASE_X + lx, BASE_Y + ly - 5, BASE_Y + ly + 5, COLOR15_WHITE);
-  }
-
-  void load_savestate_timestamps(void)
-  {
-    for (i = 0; i < 10; i++)
-    {
-      get_savestate_filename(i, filename_buffer);
-      get_savestate_info(filename_buffer, NULL, line_buffer);
-      sprintf(savestate_timestamps[i], "%lu: %s", i, line_buffer);
-    }
-  }
-
-  void gamepak_file_none(void)
-  {
-    gamepak_filename[0] = 0;
-    game_title[0] = 0;
-
-    first_load = 1;
-
-    memset(current_screen, 0x00, GBA_SCREEN_SIZE);
-	print_string_ext(MSG[MSG_NON_LOAD_GAME], X_POS_CENTER, 74, COLOR15_WHITE, BG_NO_FILL, current_screen, GBA_SCREEN_WIDTH);
-  }
-
-  void gamepak_file_reopen(void)
-  {
-    for (i = 0; i < 5; i++)
-    {
-      FILE_OPEN(gamepak_file_large, gamepak_filename_raw, READ);
-
-      if (FILE_CHECK_VALID(gamepak_file_large))
-        return;
-
-      sceKernelDelayThread(500 * 1000);
-    }
-
-    clear_screen(COLOR32_BLACK);
-    error_msg(MSG[MSG_ERR_OPEN_GAMEPACK], CONFIRMATION_QUIT);
-    quit();
-  }
-
-
-
-  // Menu navigation stack — must be before the option arrays
-  #define MENU_STACK_MAX 8
-  static MenuType *menu_stack[MENU_STACK_MAX];
-  static int menu_stack_top = 0;
-  menu_stack_top = 0;
-
-  // choose_prev_menu doesn't reference main_menu — safe before MAKE_MENU(main)
-  void choose_prev_menu(void)
-  {
-    if (menu_stack_top > 0) {
-      current_menu = menu_stack[--menu_stack_top];
-      current_option = current_menu->options;
-      current_option_num = 0;
-    }
-  }
-
-  void restore_defaults(void)
-  {
-    option_screen_scale        = SCALED_X15_GU;
-    option_screen_mag          = 170;
-    option_screen_filter       = FILTER_BILINEAR;
-    psp_fps_debug              = 0;
-    option_frameskip_type      = FRAMESKIP_AUTO;
-    option_frameskip_value     = 3;
-    option_clock_speed         = PSP_CLOCK_333;
-    option_sound_volume        = 10;
-    option_stack_optimize      = 1;
-    option_boot_mode           = 0;
-    option_update_backup       = 1;
-    option_screen_capture_format = 0;
-    option_enable_analog       = 0;
-    option_analog_sensitivity  = 4;
-    option_language            = 1;
-    option_aspect_ratio        = 0;
-    option_compatibility_mode  = 0;
-    option_color_correction    = COLOR_CORRECTION_OFF;
-    option_brightness          = BRIGHTNESS_DEFAULT;
-    option_contrast            = CONTRAST_DEFAULT;
-    option_saturation          = SATURATION_DEFAULT;
-    option_colortemp           = COLORTEMP_DEFAULT;
-    option_color_r             = COLOR_RGB_DEFAULT;
-    option_color_g             = COLOR_RGB_DEFAULT;
-    option_color_b             = COLOR_RGB_DEFAULT;
-    option_button_mapping      = 0;
-    option_resume_on_boot      = 0;
-    option_auto_save_state     = 0;
-    rebuild_combined_lut();
-  }
-
-  // Marker for help information, don't go past this mark (except \n)------*
-
-  // ── VIDEO SETTINGS SUBMENU ──────────────────────────────────────────────
-  MenuOptionType video_options[] =
-  {
-    STRING_SELECTION_OPTION(NULL, MSG[MSG_OPTION_MENU_0], scale_options, &option_screen_scale, 4, MSG_OPTION_MENU_HELP_0, 0),
-
-    NUMERIC_SELECTION_OPTION(NULL, MSG[MSG_OPTION_MENU_1], &option_screen_mag, 201, MSG_OPTION_MENU_HELP_1, 1),
-
-    {NULL, NULL, NULL, "Aspect Ratio    : %s", (void*)aspect_ratio_options, &option_aspect_ratio, 4, 0, 2, STRING_SELECTION_OPTION},
-
-    STRING_SELECTION_OPTION(NULL, MSG[MSG_OPTION_MENU_2], filter_options, &option_screen_filter, 3, MSG_OPTION_MENU_HELP_2, 3),
-
-    STRING_SELECTION_OPTION(NULL, MSG[MSG_OPTION_MENU_SHOW_FPS], on_off_options, &psp_fps_debug, 2, MSG_OPTION_MENU_HELP_SHOW_FPS, 4),
-
-    STRING_SELECTION_OPTION(NULL, MSG[MSG_OPTION_MENU_COLOR_CORRECTION], color_correction_options, &option_color_correction, COLOR_CORRECTION_COUNT, MSG_OPTION_MENU_HELP_COLOR_CORRECTION, 5),
-
-    NUMERIC_SELECTION_OPTION(NULL, MSG[MSG_VIDEO_BRIGHTNESS], &option_brightness, BRIGHTNESS_MAX + 1, MSG_HELP_VIDEO_BRIGHTNESS, 6),
-
-    NUMERIC_SELECTION_OPTION(NULL, MSG[MSG_VIDEO_CONTRAST], &option_contrast, CONTRAST_MAX + 1, MSG_HELP_VIDEO_CONTRAST, 7),
-
-    NUMERIC_SELECTION_OPTION(NULL, MSG[MSG_VIDEO_SATURATION], &option_saturation, SATURATION_MAX + 1, MSG_HELP_VIDEO_SATURATION, 8),
-
-    NUMERIC_SELECTION_OPTION(NULL, MSG[MSG_VIDEO_COLORTEMP], &option_colortemp, COLORTEMP_MAX + 1, MSG_HELP_VIDEO_COLORTEMP, 9),
-
-    STRING_SELECTION_OPTION(NULL, MSG[MSG_VIDEO_GRID], ((const char*[]){"Off","Subtle","Full GBA"}), &option_grid, GRID_MAX + 1, MSG_HELP_VIDEO_GRID, 10),
-
-    NUMERIC_SELECTION_OPTION(NULL, MSG[MSG_VIDEO_COLOR_R], &option_color_r, COLOR_RGB_MAX + 1, MSG_HELP_VIDEO_COLOR_RGB, 11),
-
-    NUMERIC_SELECTION_OPTION(NULL, MSG[MSG_VIDEO_COLOR_G], &option_color_g, COLOR_RGB_MAX + 1, MSG_HELP_VIDEO_COLOR_RGB, 12),
-
-    NUMERIC_SELECTION_OPTION(NULL, MSG[MSG_VIDEO_COLOR_B], &option_color_b, COLOR_RGB_MAX + 1, MSG_HELP_VIDEO_COLOR_RGB, 13),
-
-    ACTION_OPTION(choose_prev_menu, NULL, MSG[MSG_OPTION_MENU_11], MSG_OPTION_MENU_HELP_11, 14),
-  };
-
-  MAKE_MENU(video, NULL, NULL);
-
-  // ── PERFORMANCE SUBMENU ─────────────────────────────────────────────────
-  MenuOptionType performance_options[] =
-  {
-    STRING_SELECTION_OPTION(NULL, MSG[MSG_OPTION_MENU_3], frameskip_options, &option_frameskip_type, 4, MSG_OPTION_MENU_HELP_3, 0),
-
-    NUMERIC_SELECTION_OPTION(NULL, MSG[MSG_OPTION_MENU_4], &option_frameskip_value, 10, MSG_OPTION_MENU_HELP_4, 1),
-
-    STRING_SELECTION_OPTION(NULL, MSG[MSG_OPTION_MENU_5], clock_speed_options, &option_clock_speed, 4, MSG_OPTION_MENU_HELP_5, 2),
-
-    {NULL, NULL, NULL, "Compatibility   : %s", (void*)on_off_options, &option_compatibility_mode, 2, MSG_OPTION_MENU_HELP_7, 3, STRING_SELECTION_OPTION},
-
-    STRING_SELECTION_OPTION(NULL, MSG[MSG_OPTION_MENU_7], stack_optimize_options, &option_stack_optimize, 2, MSG_OPTION_MENU_HELP_7, 4),
-
-    ACTION_OPTION(choose_prev_menu, NULL, MSG[MSG_OPTION_MENU_11], MSG_OPTION_MENU_HELP_11, 5),
-  };
-
-  MAKE_MENU(performance, NULL, NULL);
-
-  // ── AUDIO SUBMENU ───────────────────────────────────────────────────────
-  MenuOptionType audio_options[] =
-  {
-    STRING_SELECTION_OPTION(NULL, MSG[MSG_OPTION_MENU_6], sound_volume_options, &option_sound_volume, 11, MSG_OPTION_MENU_HELP_6, 0),
-
-    ACTION_OPTION(choose_prev_menu, NULL, MSG[MSG_OPTION_MENU_11], MSG_OPTION_MENU_HELP_11, 1),
-  };
-
-  MAKE_MENU(audio, NULL, NULL);
-
-  // ── CONTROLS SUBMENU ────────────────────────────────────────────────────
-  MenuOptionType controls_options[] =
-  {
-    STRING_SELECTION_OPTION(NULL, MSG[MSG_OPTION_MENU_BUTTON_MAPPING], button_mapping_options, &option_button_mapping, 2, MSG_OPTION_MENU_HELP_BUTTON_MAPPING, 0),
-
-    ACTION_OPTION(choose_prev_menu, NULL, MSG[MSG_OPTION_MENU_11], MSG_OPTION_MENU_HELP_11, 1),
-  };
-
-  MAKE_MENU(controls, NULL, NULL);
-
-  // ── DIRECTORIES SUBMENU ─────────────────────────────────────────────────
-  MenuOptionType directories_options[] =
-  {
-    ACTION_OPTION(browse_dir_roms,  NULL, MSG[MSG_DIR_ROMS],  MSG_HELP_DIR_ROMS,  0),
-    ACTION_OPTION(browse_dir_save,  NULL, MSG[MSG_DIR_SAVE],  MSG_HELP_DIR_SAVE,  1),
-    ACTION_OPTION(browse_dir_state, NULL, MSG[MSG_DIR_STATE], MSG_HELP_DIR_STATE, 2),
-    ACTION_OPTION(browse_dir_cheat, NULL, MSG[MSG_DIR_CHEAT], MSG_HELP_DIR_CHEAT, 3),
-    ACTION_OPTION(browse_dir_snap,  NULL, MSG[MSG_DIR_SNAP],  MSG_HELP_DIR_SNAP,  4),
-    ACTION_OPTION(choose_prev_menu, NULL, MSG[MSG_OPTION_MENU_11], MSG_OPTION_MENU_HELP_11, 5),
-  };
-
-  MAKE_MENU(directories, NULL, NULL);
-  update_dir_displays(directories_options);
-
-  // ── SYSTEM SUBMENU ──────────────────────────────────────────────────────
-  MenuOptionType system_options[] =
-  {
-    STRING_SELECTION_OPTION(notify_language_change, MSG[MSG_OPTION_MENU_10], language_options, &option_language, 2, MSG_OPTION_MENU_HELP_10, 0),
-
-    STRING_SELECTION_OPTION(NULL, MSG[MSG_OPTION_MENU_8], yes_no_options, &option_boot_mode, 2, MSG_OPTION_MENU_HELP_8, 1),
-
-    STRING_SELECTION_OPTION(NULL, MSG[MSG_OPTION_MENU_9], update_backup_options, &option_update_backup, 2, MSG_OPTION_MENU_HELP_9, 2),
-
-    SUBMENU_OPTION(&directories_menu, MSG[MSG_SUBMENU_DIRECTORIES], MSG_HELP_SUBMENU_DIRECTORIES, 3),
-
-    ACTION_OPTION(choose_prev_menu, NULL, MSG[MSG_OPTION_MENU_11], MSG_OPTION_MENU_HELP_11, 4),
-  };
-
-  MAKE_MENU(system, NULL, NULL);
-
-  // ── MAIN EMULATOR OPTIONS MENU ──────────────────────────────────────────
-  MenuOptionType emulator_options[] =
-  {
-    SUBMENU_OPTION(&video_menu, MSG[MSG_SUBMENU_VIDEO], MSG_HELP_SUBMENU_VIDEO, 0),
-
-    SUBMENU_OPTION(&performance_menu, MSG[MSG_SUBMENU_PERFORMANCE], MSG_HELP_SUBMENU_PERFORMANCE, 1),
-
-    SUBMENU_OPTION(&audio_menu, MSG[MSG_SUBMENU_AUDIO], MSG_HELP_SUBMENU_AUDIO, 2),
-
-    SUBMENU_OPTION(&controls_menu, MSG[MSG_SUBMENU_CONTROLS], MSG_HELP_SUBMENU_CONTROLS, 3),
-
-    SUBMENU_OPTION(&system_menu, MSG[MSG_SUBMENU_SYSTEM], MSG_HELP_SUBMENU_SYSTEM, 4),
-
-    ACTION_OPTION(restore_defaults, NULL, MSG[MSG_OPTION_MENU_DEFAULT], MSG_OPTION_MENU_HELP_DEFAULT, 5),
-
-    ACTION_SUBMENU_OPTION(NULL, NULL, MSG[MSG_OPTION_MENU_11], MSG_OPTION_MENU_HELP_11, 6)
-  };
-
-  MAKE_MENU(emulator, NULL, NULL);
-
-  // Overlay menu is now initialized globally to avoid scope issues
-  // The overlay_options_global and overlay_menu_global are used directly from main menu
-
-  // Declared static so reload_cheats_page (defined before this array) can access it.
-  // Initialized at runtime by reload_cheats_page() — not at compile time.
-  static MenuOptionType cheats_misc_options[12];  // 10 cheats + page selector + back
-
-  // Must be defined BEFORE MAKE_MENU(cheats_misc) which sizes from this array
-  void reload_cheats_page()
-  {
-    for(i = 0; i < 10; i++)
-    {
-      cheats_misc_options[i].action_function  = NULL;
-      cheats_misc_options[i].passive_function = NULL;
-      cheats_misc_options[i].sub_menu         = NULL;
-      cheats_misc_options[i].display_string   = cheat_format_str[(10 * menu_cheat_page) + i];
-      cheats_misc_options[i].options          = enable_disable_options;
-      cheats_misc_options[i].current_option   = &(cheats[(10 * menu_cheat_page) + i].cheat_active);
-      cheats_misc_options[i].num_options      = 2;
-      cheats_misc_options[i].help_string      = MSG_CHEAT_MENU_HELP_0;
-      cheats_misc_options[i].line_number      = i;
-      cheats_misc_options[i].option_type      = STRING_SELECTION_OPTION;
-    }
-    // Entry 10: page selector (NUMERIC_SELECTION_OPTION)
-    cheats_misc_options[10].action_function  = reload_cheats_page;
-    cheats_misc_options[10].passive_function = NULL;
-    cheats_misc_options[10].sub_menu         = NULL;
-    cheats_misc_options[10].display_string   = MSG[MSG_CHEAT_MENU_3];
-    cheats_misc_options[10].options          = NULL;
-    cheats_misc_options[10].current_option   = &menu_cheat_page;
-    cheats_misc_options[10].num_options      = MAX_CHEATS_PAGE;
-    cheats_misc_options[10].help_string      = MSG_CHEAT_MENU_HELP_3;
-    cheats_misc_options[10].line_number      = 11;
-    cheats_misc_options[10].option_type      = NUMBER_SELECTION_OPTION;
-    // Entry 11: back (ACTION_OPTION)
-    cheats_misc_options[11].action_function  = NULL;
-    cheats_misc_options[11].passive_function = NULL;
-    cheats_misc_options[11].sub_menu         = NULL;
-    cheats_misc_options[11].display_string   = MSG[MSG_CHEAT_MENU_1];
-    cheats_misc_options[11].options          = NULL;
-    cheats_misc_options[11].current_option   = NULL;
-    cheats_misc_options[11].num_options      = 0;
-    cheats_misc_options[11].help_string      = MSG_CHEAT_MENU_HELP_1;
-    cheats_misc_options[11].line_number      = 13;
-    cheats_misc_options[11].option_type      = ACTION_OPTION;
-  }
-
-  MAKE_MENU(cheats_misc, NULL, NULL);
-
-  MenuOptionType savestate_options[] =
-  {
-    SAVESTATE_OPTION(0),
-    SAVESTATE_OPTION(1),
-    SAVESTATE_OPTION(2),
-    SAVESTATE_OPTION(3),
-    SAVESTATE_OPTION(4),
-    SAVESTATE_OPTION(5),
-    SAVESTATE_OPTION(6),
-    SAVESTATE_OPTION(7),
-    SAVESTATE_OPTION(8),
-    SAVESTATE_OPTION(9),
-
-    ACTION_OPTION(menu_load_state_file, NULL, MSG[MSG_STATE_MENU_1], MSG_STATE_MENU_HELP_1, 11),
-
-    ACTION_SUBMENU_OPTION(NULL, NULL, MSG[MSG_STATE_MENU_2], MSG_STATE_MENU_HELP_2, 13)
-  };
-
-  MAKE_MENU(savestate, submenu_savestate, NULL);
-
-  MenuOptionType gamepad_config_options[] =
-  {
-    GAMEPAD_CONFIG_OPTION(MSG[MSG_PAD_MENU_0], 0),
-    GAMEPAD_CONFIG_OPTION(MSG[MSG_PAD_MENU_1], 1),
-    GAMEPAD_CONFIG_OPTION(MSG[MSG_PAD_MENU_2], 2),
-    GAMEPAD_CONFIG_OPTION(MSG[MSG_PAD_MENU_3], 3),
-    GAMEPAD_CONFIG_OPTION(MSG[MSG_PAD_MENU_4], 4),
-    GAMEPAD_CONFIG_OPTION(MSG[MSG_PAD_MENU_5], 5),
-    GAMEPAD_CONFIG_OPTION(MSG[MSG_PAD_MENU_6], 6),
-    GAMEPAD_CONFIG_OPTION(MSG[MSG_PAD_MENU_7], 7),
-    GAMEPAD_CONFIG_OPTION(MSG[MSG_PAD_MENU_8], 8),
-    GAMEPAD_CONFIG_OPTION(MSG[MSG_PAD_MENU_9], 9),
-    GAMEPAD_CONFIG_OPTION(MSG[MSG_PAD_MENU_10], 10),
-    GAMEPAD_CONFIG_OPTION(MSG[MSG_PAD_MENU_11], 11),
-
-    ACTION_SUBMENU_OPTION(NULL, NULL, MSG[MSG_PAD_MENU_12], MSG_PAD_MENU_HELP_1, 13)
-  };
-
-  MAKE_MENU(gamepad_config, NULL, NULL);
-
-  MenuOptionType analog_config_options[] =
-  {
-    ANALOG_CONFIG_OPTION(MSG[MSG_A_PAD_MENU_0], 0),
-    ANALOG_CONFIG_OPTION(MSG[MSG_A_PAD_MENU_1], 1),
-    ANALOG_CONFIG_OPTION(MSG[MSG_A_PAD_MENU_2], 2),
-    ANALOG_CONFIG_OPTION(MSG[MSG_A_PAD_MENU_3], 3),
-
-    STRING_SELECTION_OPTION(NULL, MSG[MSG_A_PAD_MENU_4], yes_no_options, &option_enable_analog, 2, MSG_A_PAD_MENU_HELP_0, 5),
-    NUMERIC_SELECTION_OPTION(NULL, MSG[MSG_A_PAD_MENU_5], &option_analog_sensitivity, 10, MSG_A_PAD_MENU_HELP_1, 6),
-
-    ACTION_SUBMENU_OPTION(NULL, NULL, MSG[MSG_A_PAD_MENU_6], MSG_A_PAD_MENU_HELP_2, 8)
-  };
-
-  MAKE_MENU(analog_config, NULL, NULL);
-
-  MenuOptionType main_options[] =
-  {
-    NUMERIC_SELECTION_ACTION_OPTION(NULL, NULL, MSG[MSG_MAIN_MENU_0], &savestate_slot, 10, MSG_MAIN_MENU_HELP_0, 0),
-
-    NUMERIC_SELECTION_ACTION_OPTION(NULL, NULL, MSG[MSG_MAIN_MENU_1], &savestate_slot, 10, MSG_MAIN_MENU_HELP_1, 1),
-
-    ACTION_SUBMENU_OPTION(&savestate_menu, NULL, MSG[MSG_MAIN_MENU_2], MSG_MAIN_MENU_HELP_2, 2),
-
-    STRING_SELECTION_ACTION_OPTION(NULL, NULL, MSG[MSG_MAIN_MENU_3], image_format_options, &option_screen_capture_format, 2, MSG_MAIN_MENU_HELP_3, 4),
-
-    SUBMENU_OPTION(&emulator_menu, MSG[MSG_MAIN_MENU_4], MSG_MAIN_MENU_HELP_4, 6), 
-
-    SUBMENU_OPTION(&gamepad_config_menu, MSG[MSG_MAIN_MENU_5], MSG_MAIN_MENU_HELP_5, 7),
-
-    SUBMENU_OPTION(&analog_config_menu, MSG[MSG_MAIN_MENU_6], MSG_MAIN_MENU_HELP_6, 8),
-
-    SUBMENU_OPTION(&saving_menu_global, "Saving options", 0, 9),
-
-    SUBMENU_OPTION(&cheats_misc_menu, MSG[MSG_MAIN_MENU_CHEAT], MSG_MAIN_MENU_HELP_CHEAT, 10),
-
-    SUBMENU_OPTION(&overlay_menu_global, MSG[MSG_MAIN_MENU_OVERLAY], MSG_MAIN_MENU_HELP_OVERLAY, 11),
-
-    ACTION_OPTION(NULL, NULL, MSG[MSG_MAIN_MENU_7], MSG_MAIN_MENU_HELP_7, 13),
-
-    ACTION_OPTION(NULL, NULL, MSG[MSG_MAIN_MENU_8], MSG_MAIN_MENU_HELP_8, 15),
-
-    ACTION_OPTION(NULL, NULL, MSG[MSG_MAIN_MENU_9], MSG_MAIN_MENU_HELP_9, 16),
-
-    ACTION_OPTION(NULL, NULL, MSG[MSG_MAIN_MENU_11], MSG_MAIN_MENU_HELP_11, 18)
-  };
-
-
-  MAKE_MENU(main, NULL, NULL);
-
-  // Defined here so all option arrays above are in scope.
-  // Called by passive_function on the language option: updates all captured
-  // display_string pointers and value-option arrays to the new language.
-  void on_language_change(void)
-  {
-    // Update value-option arrays (choices shown when cycling)
-    yes_no_options[0]           = MSG[MSG_NO];
-    yes_no_options[1]           = MSG[MSG_YES];
-    global_yes_no_options[0]    = MSG[MSG_NO];
-    global_yes_no_options[1]    = MSG[MSG_YES];
-    enable_disable_options[0]   = MSG[MSG_DISABLED];
-    enable_disable_options[1]   = MSG[MSG_ENABLED];
-    on_off_options[0]           = MSG[MSG_OFF];
-    on_off_options[1]           = MSG[MSG_ON];
-    filter_options[0]           = MSG[MSG_OFF];
-    filter_options[1]           = MSG[MSG_ON];
-    scale_options[0]            = MSG[MSG_SCN_SCALED_NONE];
-    scale_options[1]            = MSG[MSG_SCN_SCALED_X15_GU];
-    scale_options[2]            = MSG[MSG_SCN_SCALED_X15_SW];
-    scale_options[3]            = MSG[MSG_SCN_SCALED_USER];
-    frameskip_options[0]        = MSG[MSG_AUTO];
-    frameskip_options[1]        = MSG[MSG_MANUAL];
-    frameskip_options[2]        = MSG[MSG_OFF];
-    frameskip_options[3]        = MSG[MSG_SMART];
-    stack_optimize_options[0]   = MSG[MSG_OFF];
-    stack_optimize_options[1]   = MSG[MSG_AUTO];
-    update_backup_options[0]    = MSG[MSG_EXITONLY];
-    update_backup_options[1]    = MSG[MSG_AUTO];
-    language_options[0]         = MSG[MSG_LANG_JAPANESE];
-    language_options[1]         = MSG[MSG_LANG_ENGLISH];
-
-    // Update display_string in main_options
-    main_options[0].display_string  = MSG[MSG_MAIN_MENU_0];
-    main_options[1].display_string  = MSG[MSG_MAIN_MENU_1];
-    main_options[2].display_string  = MSG[MSG_MAIN_MENU_2];
-    main_options[3].display_string  = MSG[MSG_MAIN_MENU_3];
-    main_options[4].display_string  = MSG[MSG_MAIN_MENU_4];
-    main_options[5].display_string  = MSG[MSG_MAIN_MENU_5];
-    main_options[6].display_string  = MSG[MSG_MAIN_MENU_6];
-    // [7] = "Saving options" — hardcoded, skip
-    main_options[8].display_string  = MSG[MSG_MAIN_MENU_CHEAT];
-    main_options[9].display_string  = MSG[MSG_MAIN_MENU_OVERLAY];
-    main_options[10].display_string = MSG[MSG_MAIN_MENU_7];
-    main_options[11].display_string = MSG[MSG_MAIN_MENU_8];
-    main_options[12].display_string = MSG[MSG_MAIN_MENU_9];
-    main_options[13].display_string = MSG[MSG_MAIN_MENU_11];
-
-    // Update display_string in emulator_options
-    emulator_options[0].display_string = MSG[MSG_SUBMENU_VIDEO];
-    emulator_options[1].display_string = MSG[MSG_SUBMENU_PERFORMANCE];
-    emulator_options[2].display_string = MSG[MSG_SUBMENU_AUDIO];
-    emulator_options[3].display_string = MSG[MSG_SUBMENU_CONTROLS];
-    emulator_options[4].display_string = MSG[MSG_SUBMENU_SYSTEM];
-    emulator_options[5].display_string = MSG[MSG_OPTION_MENU_DEFAULT];
-    emulator_options[6].display_string = MSG[MSG_OPTION_MENU_11];
-
-    // Update display_string in video_options
-    video_options[0].display_string  = MSG[MSG_OPTION_MENU_0];
-    video_options[1].display_string  = MSG[MSG_OPTION_MENU_1];
-    // [2] = "Aspect Ratio: %s" — hardcoded, skip
-    video_options[3].display_string  = MSG[MSG_OPTION_MENU_2];
-    video_options[4].display_string  = MSG[MSG_OPTION_MENU_SHOW_FPS];
-    video_options[5].display_string  = MSG[MSG_OPTION_MENU_COLOR_CORRECTION];
-    video_options[6].display_string  = MSG[MSG_VIDEO_BRIGHTNESS];
-    video_options[7].display_string  = MSG[MSG_VIDEO_CONTRAST];
-    video_options[8].display_string  = MSG[MSG_VIDEO_SATURATION];
-    video_options[9].display_string  = MSG[MSG_VIDEO_COLORTEMP];
-    video_options[10].display_string = MSG[MSG_VIDEO_GRID];
-    video_options[11].display_string = MSG[MSG_VIDEO_COLOR_R];
-    video_options[12].display_string = MSG[MSG_VIDEO_COLOR_G];
-    video_options[13].display_string = MSG[MSG_VIDEO_COLOR_B];
-    video_options[14].display_string = MSG[MSG_OPTION_MENU_11];
-
-    // Update display_string in performance_options
-    performance_options[0].display_string = MSG[MSG_OPTION_MENU_3];
-    performance_options[1].display_string = MSG[MSG_OPTION_MENU_4];
-    performance_options[2].display_string = MSG[MSG_OPTION_MENU_5];
-    // [3] = "Compatibility: %s" — hardcoded, skip
-    performance_options[4].display_string = MSG[MSG_OPTION_MENU_7];
-    performance_options[5].display_string = MSG[MSG_OPTION_MENU_11];
-
-    // Update display_string in audio_options
-    audio_options[0].display_string = MSG[MSG_OPTION_MENU_6];
-    audio_options[1].display_string = MSG[MSG_OPTION_MENU_11];
-
-    // Update display_string in controls_options
-    controls_options[0].display_string = MSG[MSG_OPTION_MENU_BUTTON_MAPPING];
-    controls_options[1].display_string = MSG[MSG_OPTION_MENU_11];
-
-    // Update display_string in system_options
-    system_options[0].display_string = MSG[MSG_OPTION_MENU_10];
-    system_options[1].display_string = MSG[MSG_OPTION_MENU_8];
-    system_options[2].display_string = MSG[MSG_OPTION_MENU_9];
-    system_options[3].display_string = MSG[MSG_SUBMENU_DIRECTORIES];
-    system_options[4].display_string = MSG[MSG_OPTION_MENU_11];
-
-    // Update display_string in directories_options
-    directories_options[0].display_string = MSG[MSG_DIR_ROMS];
-    directories_options[1].display_string = MSG[MSG_DIR_SAVE];
-    directories_options[2].display_string = MSG[MSG_DIR_STATE];
-    directories_options[3].display_string = MSG[MSG_DIR_CHEAT];
-    directories_options[4].display_string = MSG[MSG_DIR_SNAP];
-    directories_options[5].display_string = MSG[MSG_OPTION_MENU_11];
-    update_dir_displays(directories_options);
-
-    // Update display_string in gamepad_config_options
-    gamepad_config_options[0].display_string  = MSG[MSG_PAD_MENU_0];
-    gamepad_config_options[1].display_string  = MSG[MSG_PAD_MENU_1];
-    gamepad_config_options[2].display_string  = MSG[MSG_PAD_MENU_2];
-    gamepad_config_options[3].display_string  = MSG[MSG_PAD_MENU_3];
-    gamepad_config_options[4].display_string  = MSG[MSG_PAD_MENU_4];
-    gamepad_config_options[5].display_string  = MSG[MSG_PAD_MENU_5];
-    gamepad_config_options[6].display_string  = MSG[MSG_PAD_MENU_6];
-    gamepad_config_options[7].display_string  = MSG[MSG_PAD_MENU_7];
-    gamepad_config_options[8].display_string  = MSG[MSG_PAD_MENU_8];
-    gamepad_config_options[9].display_string  = MSG[MSG_PAD_MENU_9];
-    gamepad_config_options[10].display_string = MSG[MSG_PAD_MENU_10];
-    gamepad_config_options[11].display_string = MSG[MSG_PAD_MENU_11];
-    gamepad_config_options[12].display_string = MSG[MSG_PAD_MENU_12];
-
-    // Update display_string in analog_config_options
-    analog_config_options[0].display_string = MSG[MSG_A_PAD_MENU_0];
-    analog_config_options[1].display_string = MSG[MSG_A_PAD_MENU_1];
-    analog_config_options[2].display_string = MSG[MSG_A_PAD_MENU_2];
-    analog_config_options[3].display_string = MSG[MSG_A_PAD_MENU_3];
-    analog_config_options[4].display_string = MSG[MSG_A_PAD_MENU_4];
-    analog_config_options[5].display_string = MSG[MSG_A_PAD_MENU_5];
-    analog_config_options[6].display_string = MSG[MSG_A_PAD_MENU_6];
-
-    // Update savestate_options load/back entries
-    savestate_options[10].display_string = MSG[MSG_STATE_MENU_1];
-    savestate_options[11].display_string = MSG[MSG_STATE_MENU_2];
-  }
-
-  // choose_menu references main_menu — must be AFTER MAKE_MENU(main)
-  void choose_menu(MenuType *new_menu)
-  {
-    if (new_menu == NULL)
-      new_menu = &main_menu;
-    if (menu_stack_top < MENU_STACK_MAX)
-      menu_stack[menu_stack_top++] = current_menu;
-    current_menu = new_menu;
-    current_option = new_menu->options;
-    current_option_num = 0;
-  }
-
+  u32 counter = 0;
+  u32 i;
+
+  menu_repeat = 1;
+  menu_has_changes = 0;
+  menu_return_value = 0;
+  menu_has_no_game = 0;
+  menu_state_action = 0;
+  menu_notice = NULL;
+  menu_depth = 0;
+  menu_just_opened = 1;
+  menu_level[0].menu = &main_menu;
+  menu_level[0].option = 0;
+  preview_slot = -1;
+
+  // The recent games of the browser need this one
+  build_menus();
+  update_picture_menu();
 
   sound_pause = 1;
 
   current_screen = copy_screen();
-  savestate_screen = (u16 *)safe_malloc(GBA_SCREEN_SIZE);
+
+  // Before the rest, while there is more memory
+  if (option_auto_save_state != 0)
+    save_auto_resume_state(current_screen);
+
+  preview_screen = (u16 *)safe_malloc(GBA_SCREEN_SIZE);
+  source_screen  = copy_screen_without_color_options(current_screen);
 
   if (gamepak_filename[0] == 0)
-    gamepak_file_none();
+  {
+    close_gamepak();
+    menu_level[0].option = 4;   // choose a game
+  }
   else
-    change_ext(gamepak_filename, game_title, "");
+  {
+    change_ext(gamepak_filename, menu_game_title, "");
+  }
 
-  screen_image_ptr = current_screen;
-
-  load_savestate_timestamps();
+  for (i = 0; i < 10; i++)
+    read_state_text(i, NULL);
 
   if (FILE_CHECK_VALID(gamepak_file_large))
   {
@@ -2662,288 +3001,147 @@ u32 menu(void)
     gamepak_file_large = -2;
   }
 
-
-  for(i = 0; i < MAX_CHEATS; i++)
-  {
-    if(i >= num_cheats)
-    {
-      sprintf(cheat_format_str[i], MSG[MSG_CHEAT_MENU_NON_LOAD], i);
-    }
-    else
-    {
-      sprintf(cheat_format_str[i], MSG[MSG_CHEAT_MENU_0], i, cheats[i].cheat_name);
-    }
-  }
-  //menu_cheat_page = 0;
-  reload_cheats_page();
-
   video_resolution_large();
   set_cpu_clock(PSP_CLOCK_222);
-  
-  choose_menu(&main_menu);
-  
 
-  while (repeat)
+  while (menu_repeat != 0)
   {
-    clear_screen(COLOR15_TO_32(COLOR_BG));
+    MenuType *menu = menu_level[menu_depth].menu;
+    u32 *selected = &menu_level[menu_depth].option;
+    MenuOptionType *option;
+    GUI_ACTION_TYPE action;
+    u16 *image;
+
+    if (option_language != menu_language)
+    {
+      build_menus();
+
+      for (i = 0; i < 10; i++)
+        read_state_text(i, NULL);
+
+      if (menu_has_no_game != 0)
+        close_gamepak();
+    }
+
+    if (menu_just_opened != 0)
+    {
+      menu_just_opened = 0;
+      menu_preview_is_old = 1;
+
+      if (menu == &states_menu)
+      {
+        menu_state_action = 0;
+        *selected = savestate_slot;
+      }
+    }
+
+    if ((menu == &states_menu) && (*selected < 10))
+      savestate_slot = *selected;
+
+    option = &menu->options[*selected];
+    image = update_menu_image(menu, option);
 
     if ((counter % 30) == 0)
-	{
-	  update_status_string(time_str, batt_str, &color_batt_life);
-	}
+      update_status_string(time_str, batt_str, &color_batt_life);
     counter++;
-	print_string(time_str, TIME_STATUS_POS_X, 2, COLOR_HELP_TEXT, BG_NO_FILL);
 
-	print_string(batt_str, BATT_STATUS_POS_X, 2, color_batt_life, BG_NO_FILL);
-
-    print_string(game_title, 228, 28, COLOR_INACTIVE_ITEM, BG_NO_FILL);
-    blit_to_screen(screen_image_ptr, GBA_SCREEN_WIDTH, GBA_SCREEN_HEIGHT, SCREEN_IMAGE_POS_X, SCREEN_IMAGE_POS_Y);
-
-    //print_string(backup_id, 228, 208, COLOR_INACTIVE_ITEM, BG_NO_FILL);
-
-    if (current_menu && current_menu->init_function != NULL)
-    {
-      current_menu->init_function();
-    }
-
-    if (current_menu && current_menu->options)
-    {
-      display_option = current_menu->options;
-
-      for (i = 0; i < current_menu->num_options; i++, display_option++)
-      {
-      if (display_option->option_type & NUMBER_SELECTION_OPTION)
-      {
-        sprintf(line_buffer, display_option->display_string, *(display_option->current_option));
-      }
-      else
-      {
-        if (display_option->option_type & STRING_SELECTION_OPTION)
-          sprintf(line_buffer, display_option->display_string, ((u32 *)display_option->options)[*(display_option->current_option)]);
-        else
-          strcpy(line_buffer, display_option->display_string);
-      }
-/*file charset*/
-		print_string(line_buffer, MENU_LIST_POS_X, (display_option->line_number * FONTHEIGHT) + 28, (display_option == current_option) ? COLOR_ACTIVE_ITEM : COLOR_INACTIVE_ITEM, BG_NO_FILL);
-      }
-    }
-
-    // Print help text with dynamic button labels based on current mapping
-    // mapping=0 (X/O): confirm=O, cancel=X
-    // mapping=1 (O/X): confirm=X, cancel=O
-    {
-      const char *raw_help = MSG[current_option->help_string];
-      if (raw_help && (strstr(raw_help, "X:") || strstr(raw_help, "O:"))) {
-        static char help_buf[80];
-        const char *confirm = (option_button_mapping == 0) ? "O" : "X";
-        const char *cancel  = (option_button_mapping == 0) ? "X" : "O";
-        char *dst = help_buf;
-        const char *src = raw_help;
-        while (*src && (dst - help_buf) < 78) {
-          if (src[1] == ':') {
-            if (src[0] == 'X') { *dst++ = *confirm; src++; continue; }
-            if (src[0] == 'O') { *dst++ = *cancel;  src++; continue; }
-          }
-          *dst++ = *src++;
-        }
-        *dst = '\0';
-        print_string(help_buf, 30, 258, COLOR_HELP_TEXT, BG_NO_FILL);
-      } else {
-        print_string(raw_help ? raw_help : "", 30, 258, COLOR_HELP_TEXT, BG_NO_FILL);
-      }
-    }
-    print_string("ToadGBA", 434, 258, COLOR_HELP_TEXT, BG_NO_FILL);
-
-    // PSP controller - hold
-    if (get_pad_input(PSP_CTRL_HOLD) != 0)
-      print_string(FONT_KEY_ICON, 6, 258, COLOR15_YELLOW, BG_NO_FILL);
+    draw_menu(menu, *selected, image, time_str, batt_str, color_batt_life);
 
     __draw_volume_status(1);
     flip_screen(1);
 
+    action = get_gui_input();
 
-    gui_action = get_gui_input();
+    if (action != CURSOR_NONE)
+      menu_notice = NULL;
 
-    switch (gui_action)
+    switch (action)
     {
       case CURSOR_DOWN:
-        current_option_num = (current_option_num + 1) % current_menu->num_options;
-
-        current_option = current_menu->options + current_option_num;
+        *selected = (*selected + 1) % menu->num_options;
         break;
 
       case CURSOR_UP:
-        if (current_option_num != 0)
-          current_option_num--;
-        else
-          current_option_num = current_menu->num_options - 1;
-
-        current_option = current_menu->options + current_option_num;
+        *selected = (*selected + menu->num_options - 1) % menu->num_options;
         break;
 
       case CURSOR_RIGHT:
-        if ((current_option->option_type & (NUMBER_SELECTION_OPTION | STRING_SELECTION_OPTION)) != 0)
-        {
-          *(current_option->current_option) = (*current_option->current_option + 1) % current_option->num_options;
-
-          if (current_option->passive_function != NULL)
-            current_option->passive_function();
-
-          if (language_change_pending)
-          {
-            language_change_pending = 0;
-            on_language_change();
-          }
-        }
+        change_option(option, 1);
         break;
 
       case CURSOR_LEFT:
-        if ((current_option->option_type & (NUMBER_SELECTION_OPTION | STRING_SELECTION_OPTION)) != 0)
-        {
-          u32 current_option_val = *(current_option->current_option);
-
-          if (current_option_val != 0)
-            current_option_val--;
-          else
-            current_option_val = current_option->num_options - 1;
-
-          *(current_option->current_option) = current_option_val;
-
-          if (current_option->passive_function != NULL)
-            current_option->passive_function();
-
-          if (language_change_pending)
-          {
-            language_change_pending = 0;
-            on_language_change();
-          }
-        }
+        change_option(option, -1);
         break;
 
       case CURSOR_RTRIGGER:
-        if (current_menu == &main_menu)
+        if (menu == &main_menu)
         {
-          menu_init();
-          choose_menu(&savestate_menu);
+          *selected = 3;
+          open_menu(&states_menu);
         }
         break;
 
       case CURSOR_LTRIGGER:
-        if (current_menu == &main_menu)
-          menu_load_file();
-        if (current_menu == &cheats_misc_menu)
-          menu_load_cheat_file();
-        break;
-
-      case CURSOR_DEFAULT:
+        if (menu == &main_menu)
+          load_game();
+        else if (menu == &cheats_menu)
+          load_cheats();
         break;
 
       case CURSOR_EXIT:
-        if (current_menu == &main_menu)
-        {
-          menu_exit();
-        }
-        else
-        {
-          choose_prev_menu();
-        }
+        close_menu();
         break;
 
       case CURSOR_SELECT:
-        switch (current_option->option_type & (ACTION_OPTION | SUBMENU_OPTION))
-        {
-          case (ACTION_OPTION | SUBMENU_OPTION):
-            if (current_option->action_function != NULL)
-              current_option->action_function();
-            choose_menu(current_option->sub_menu);
-            break;
-
-          case ACTION_OPTION:
-            if (current_option->action_function != NULL)
-            {
-              current_option->action_function();
-              if (current_menu == &directories_menu)
-                update_dir_displays(directories_menu.options);
-            }
-            else
-            {
-              // Handle menu actions inline to avoid corrupted function pointers
-              switch (current_option->line_number)
-              {
-                case 0:  // Load State
-                  if (gamepak_filename[0] != '\0') {
-                    action_loadstate();
-                    repeat = 0;  // Return to game after load
-                  }
-                  break;
-                case 1:  // Save State
-                  if (gamepak_filename[0] != '\0') {
-                    action_savestate();
-                    repeat = 0;  // Return to game after save
-                  }
-                  break;
-                case 13: // "Load Game"
-                  menu_load_file();
-                  break;
-                case 15: // "Reset Game"
-                  menu_reset();
-                  break;
-                case 16: // "Return to Game"
-                  repeat = 0;
-                  break;
-                case 18: // "Quit"
-                  menu_quit();
-                  break;
-                default:
-                  // For other actions, just continue for now
-                  break;
-              }
-            }
-            break;
-
-          case SUBMENU_OPTION:
-            choose_menu(current_option->sub_menu);
-            break;
-
-          default:
-            break;
-        }
+        if (option->sub_menu != NULL)
+          open_menu(option->sub_menu);
+        else
+          run_menu_action(option->action);
         break;
 
       case CURSOR_BACK:
+        // See the picture as it will be in the game, while the button is down
+        if (((menu == &picture_menu) || (menu == &balance_menu)) && (source_screen != NULL))
+        {
+          draw_screen_with_options(source_screen, NULL);
+          flip_screen(1);
+
+          while (get_pad_input(PSP_CTRL_SQUARE) != 0)
+            sceDisplayWaitVblankStart();
+        }
         break;
+
+      case CURSOR_DEFAULT:
+      case CURSOR_FAVORITE:
       case CURSOR_NONE:
         break;
     }
-
-  } /* end while */
-
+  }
 
   scePowerLock(0);
 
   if (gamepak_file_large == -2)
-    gamepak_file_reopen();
+    reopen_gamepak_file();
 
   while (get_pad_input(0x0001FFFF) != 0);
 
-  menu_term();
+  free_menu_screens();
+
+  // Not only when leaving ToadGBA, because the PSP can be turned off before
+  if (menu_has_changes != 0)
+    save_config_file();
 
   set_sound_volume();
   set_cpu_clock(option_clock_speed);
-
-  // Rebuild combined color+brightness LUT with any new settings
-  rebuild_combined_lut();
 
   sceDisplayWaitVblankStart();
   video_resolution_small();
 
   sound_pause = 0;
-  //menu_cheat_page = 0;//
 
   scePowerUnlock(0);
 
-
-  return return_value;
+  return menu_return_value;
 }
 
 
@@ -3016,72 +3214,6 @@ static void update_status_string(char *time_str, char *batt_str, u16 *color_batt
   }
 }
 
-static void update_status_string_gbk(char *time_str, char *batt_str, u16 *color_batt)
-{
-  ScePspDateTime current_time = { 0 };
-
-  u32 i = 0;
-  int batt_life_per;
-  int batt_life_time;
-
-  static const char batt_icon[4][4] =
-  {
-    FONT_BATTERY0_GBK "\0", // empty
-    FONT_BATTERY1_GBK "\0",
-    FONT_BATTERY2_GBK "\0",
-    FONT_BATTERY3_GBK "\0", // full
-  };
-
-  sceRtcGetCurrentClockLocalTime(&current_time);
-  int day_of_week = sceRtcGetDayOfWeek(current_time.year, current_time.month, current_time.day);
-
-  get_timestamp_string(time_str, MSG_MENU_DATE_FMT_0, &current_time, day_of_week);
-
-
-  batt_life_per = scePowerGetBatteryLifePercent();
-
-  if (batt_life_per < 0)
-  {
-    sprintf(batt_str, "%3s --%%", batt_icon[0]);
-  }
-  else
-  {
-    if (batt_life_per > 66)      i = 3;
-    else if (batt_life_per > 33) i = 2;
-    else if (batt_life_per >  9) i = 1;
-    else                         i = 0;
-
-    sprintf(batt_str, "%3s%3d%%", batt_icon[i], batt_life_per);
-  }
-
-  if (scePowerIsPowerOnline() == 1)
-  {
-    sprintf(batt_str, "%s%s", batt_str, MSG[MSG_CHARGE]);
-  }
-  else
-  {
-    batt_life_time = scePowerGetBatteryLifeTime();
-
-    if (batt_life_time < 0)
-      sprintf(batt_str, "%s%s", batt_str, "[--:--]");
-    else
-      sprintf(batt_str, "%s[%2d:%02d]", batt_str, (batt_life_time / 60) % 100, batt_life_time % 60);
-  }
-
-  if (scePowerIsBatteryCharging() == 1)
-  {
-    *color_batt = COLOR_BATT_CHARG;
-  }
-  else
-  {
-    if (scePowerIsLowBattery() == 1)
-      *color_batt = COLOR_BATT_LOW;
-    else
-      *color_batt = COLOR_BATT_NORMAL;
-  }
-}
-
-
 static void get_timestamp_string(char *buffer, u16 msg_id, ScePspDateTime *msg_time, int day_of_week)
 {
   const char *week_str[] =
@@ -3108,6 +3240,18 @@ static void get_timestamp_string(char *buffer, u16 msg_id, ScePspDateTime *msg_t
   Save Config Files
 -----------------------------------------------------------------------------*/
 
+// Until v1.1-b32 every game saved 333 MHz, that was the default, without anybody choosing
+// it. Now that is Auto. This number, that old versions ignore, tells the new values.
+#define CLOCK_CONFIG_CHOSEN 20
+
+static u32 read_clock_speed(u32 value)
+{
+  if (value == PSP_CLOCK_333)
+    return PSP_CLOCK_AUTO;
+
+  return value % 5;
+}
+
 static s32 save_game_config_file(void)
 {
   SceUID game_config_file;
@@ -3117,6 +3261,8 @@ static s32 save_game_config_file(void)
 
   if (gamepak_filename[0] == 0)
     return return_value;
+
+  save_game_picture();
 
   change_ext(gamepak_filename, game_config_filename, ".cfg");
   sprintf(game_config_path, "%s%s", dir_cfg, game_config_filename);
@@ -3135,7 +3281,7 @@ static s32 save_game_config_file(void)
     file_options[2]  = option_screen_filter;
     file_options[3] = option_frameskip_type;
     file_options[4] = option_frameskip_value;
-    file_options[5] = option_clock_speed;
+    file_options[5] = option_clock_speed + CLOCK_CONFIG_CHOSEN;
     file_options[6]  = option_sound_volume;
 
     for (i = 0; i < 16; i++)
@@ -3163,6 +3309,10 @@ s32 save_config_file(void)
 
   save_game_config_file();
 
+  // The options of a game are only in its file
+  if (picture_scope != 0)
+    set_picture_options(&all_games_picture);
+
   sprintf(config_path, "%s%s", main_path, GPSP_CONFIG_FILENAME);
 
   scePowerLock(0);
@@ -3180,7 +3330,7 @@ s32 save_config_file(void)
     file_options[3] = psp_fps_debug;
     file_options[4] = option_frameskip_type;
     file_options[5] = option_frameskip_value;
-    file_options[6] = option_clock_speed;
+    file_options[6] = option_clock_speed + CLOCK_CONFIG_CHOSEN;
     file_options[7]  = option_sound_volume;
     file_options[8]  = option_stack_optimize;
     file_options[9]  = option_boot_mode;
@@ -3189,7 +3339,8 @@ s32 save_config_file(void)
     file_options[12]  = option_enable_analog;
     file_options[13]  = option_analog_sensitivity;
     file_options[14]  = option_language;
-    file_options[15]  = option_color_correction;
+    // The colors are in another file. Here go the normal values of the old versions.
+    file_options[15]  = 0;
     file_options[16]  = option_overlay_enabled;
     file_options[17]  = option_overlay_selected;
     file_options[18]  = option_overlay_offset_x;
@@ -3199,15 +3350,16 @@ s32 save_config_file(void)
     file_options[22]  = option_button_mapping;
     file_options[23]  = option_resume_on_boot;
     file_options[24]  = option_auto_save_state;
-    file_options[25]  = option_brightness;
-    file_options[26]  = option_contrast;
-    file_options[27]  = option_saturation;
-    file_options[28]  = option_colortemp;
-    file_options[29]  = 0; // reserved (was sharpness)
+    file_options[25]  = 4;
+    file_options[26]  = 4;
+    file_options[27]  = 8;
+    file_options[28]  = 8;
+    file_options[29]  = (option_frame_blend == 2) ? FRAME_BLEND_CONFIG_AUTO :
+                        (option_frame_blend == 1) ? FRAME_BLEND_CONFIG_ON : 0; // was sharpness
     file_options[30]  = option_grid;
-    file_options[31]  = option_color_r;
-    file_options[32]  = option_color_g;
-    file_options[33]  = option_color_b;
+    file_options[31]  = 4;
+    file_options[32]  = 4;
+    file_options[33]  = 4;
 
     for (i = 0; i < 16; i++)
     {
@@ -3217,8 +3369,11 @@ s32 save_config_file(void)
     FILE_WRITE_ARRAY(config_file, file_options);
     FILE_CLOSE(config_file);
 
-    ret_value = 0;
+    ret_value = save_picture_config_file();
   }
+
+  if (picture_scope != 0)
+    set_picture_options(&game_picture);
 
   scePowerUnlock(0);
 
@@ -3235,6 +3390,8 @@ s32 load_game_config_file(void)
   SceUID game_config_file;
   char game_config_filename[MAX_FILE];
   char game_config_path[MAX_PATH];
+
+  load_game_picture();
 
   change_ext(gamepak_filename, game_config_filename, ".cfg");
   sprintf(game_config_path, "%s%s", dir_cfg, game_config_filename);
@@ -3254,12 +3411,11 @@ s32 load_game_config_file(void)
 
       FILE_READ_ARRAY(game_config_file, file_options);
 
-      option_screen_scale   = file_options[0] % 4;
-      option_screen_mag     = file_options[1] % 201;
-      option_screen_filter  = file_options[2] % 4;
-      option_frameskip_type  = file_options[3] % 3;
+      // The first three were the size and the filter. Now they are in the .pic file, and
+      // only if the user wants them to be of this game.
+      option_frameskip_type  = file_options[3] % 4;  // Auto, Manual, Off, Smart
       option_frameskip_value = file_options[4];
-      option_clock_speed     = file_options[5] % 4;
+      option_clock_speed     = read_clock_speed(file_options[5]);
       option_sound_volume   = file_options[6] % 11;
 
       for (i = 0; i < 16; i++)
@@ -3291,10 +3447,95 @@ s32 load_game_config_file(void)
 
   option_frameskip_type = FRAMESKIP_SMART;
   option_frameskip_value = 3;
-  option_clock_speed = PSP_CLOCK_333;
+  option_clock_speed = PSP_CLOCK_AUTO;
 
   return -1;
 }
+
+/*-----------------------------------------------------------------------------
+  Colors and light of the screen
+
+  They have their own file, because the versions before v1.1-b19 only accept the size
+  of theirs. In them red and blue were swapped and the colors were not used until the
+  menu was opened, so what they saved is not worth converting.
+-----------------------------------------------------------------------------*/
+
+#define PICTURE_CONFIG_FILENAME "picture.cfg"
+#define PICTURE_CONFIG_ID       0x32434754  // TGC2
+#define PICTURE_CONFIG_ID_B19   0x31434754  // TGC1
+#define PICTURE_CONFIG_NUM      16
+
+static s32 save_picture_config_file(void)
+{
+  u32 options[PICTURE_CONFIG_NUM] =
+  {
+    PICTURE_CONFIG_ID, option_color_profile, option_brightness, option_contrast, option_saturation,
+    (u32)option_temperature, option_color_r, option_color_g, option_color_b, option_backlight,
+    // These are not of the picture. 0 is what the old versions saved.
+    (option_shortcuts == 0), option_shortcut_triangle + 1, option_shortcut_square + 1, browser_tab
+  };
+  char path[MAX_PATH];
+  SceUID file;
+
+  sprintf(path, "%s%s", main_path, PICTURE_CONFIG_FILENAME);
+  FILE_OPEN(file, path, WRITE);
+
+  if (!FILE_CHECK_VALID(file))
+    return -1;
+
+  FILE_WRITE(file, options, sizeof(options));
+  FILE_CLOSE(file);
+
+  return 0;
+}
+
+void load_picture_config_file(void)
+{
+  u32 options[PICTURE_CONFIG_NUM];
+  char path[MAX_PATH];
+  SceUID file;
+
+  set_default_colors();
+  sprintf(path, "%s%s", main_path, PICTURE_CONFIG_FILENAME);
+  FILE_OPEN(file, path, READ);
+
+  if (FILE_CHECK_VALID(file))
+  {
+    memset(options, 0, sizeof(options));
+    FILE_READ(file, options, sizeof(options));
+    FILE_CLOSE(file);
+
+    // In v1.1-b19 Balanced was the default, and it was saved without anybody choosing it
+    if ((options[0] == PICTURE_CONFIG_ID_B19) && (options[1] == COLOR_PROFILE_BALANCED))
+      options[1] = COLOR_PROFILE_OFF;
+
+    if ((options[0] == PICTURE_CONFIG_ID) || (options[0] == PICTURE_CONFIG_ID_B19))
+    {
+      option_color_profile = options[1];
+      option_brightness    = options[2];
+      option_contrast      = options[3];
+      option_saturation    = options[4];
+      option_temperature   = (s32)options[5];
+      option_color_r       = options[6];
+      option_color_g       = options[7];
+      option_color_b       = options[8];
+      option_backlight     = (options[9] <= BACKLIGHT_MAX) ? options[9] : BACKLIGHT_SYSTEM;
+      option_shortcuts     = (options[10] == 0);
+
+      if ((options[11] != 0) && (options[11] <= SHORTCUTS))
+        option_shortcut_triangle = options[11] - 1;
+
+      if ((options[12] != 0) && (options[12] <= SHORTCUTS))
+        option_shortcut_square = options[12] - 1;
+
+      browser_tab = options[13] % BROWSER_TABS;
+    }
+  }
+
+  check_color_options();
+  update_color_table();
+}
+
 
 s32 load_config_file(void)
 {
@@ -3322,9 +3563,9 @@ s32 load_config_file(void)
       option_screen_mag     = file_options[1] % 201;
       option_screen_filter  = file_options[2] % 4;
       psp_fps_debug       = file_options[3] % 2;
-      option_frameskip_type  = file_options[4] % 3;
+      option_frameskip_type  = file_options[4] % 4;  // Auto, Manual, Off, Smart
       option_frameskip_value = file_options[5];
-      option_clock_speed     = file_options[6] % 4;
+      option_clock_speed     = read_clock_speed(file_options[6]);
       option_sound_volume   = file_options[7] % 11;
       option_stack_optimize = file_options[8] % 2;
       option_boot_mode      = file_options[9] % 2;
@@ -3332,8 +3573,7 @@ s32 load_config_file(void)
       option_screen_capture_format = file_options[11] % 2;
       option_enable_analog  = file_options[12] % 2;
       option_analog_sensitivity = file_options[13] % 10;
-      option_language = file_options[14] % 2;  // Only Japanese (0) and English (1)
-      option_color_correction = file_options[15] % COLOR_CORRECTION_COUNT;
+      option_language = file_options[14] % 2;  // 0 = Spanish (it was Japanese), 1 = English
       option_overlay_enabled = file_options[16] % 2;  // 0 = Off, 1 = On
       option_overlay_selected = file_options[17] % 10;  // 0-9 overlay selection
       option_overlay_offset_x = file_options[18] % 241;  // 0-240 X offset
@@ -3343,15 +3583,10 @@ s32 load_config_file(void)
       option_button_mapping = file_options[22] % 2;  // 0 = X/O, 1 = O/X
       option_resume_on_boot = file_options[23] % 2;  // 0 = Off, 1 = On
       option_auto_save_state = file_options[24] % 2; // 0 = Off, 1 = On
-      option_brightness = file_options[25] % (BRIGHTNESS_MAX + 1);
-      option_contrast   = file_options[26] % (CONTRAST_MAX   + 1);
-      option_saturation = file_options[27] % (SATURATION_MAX + 1);
-      option_colortemp  = file_options[28] % (COLORTEMP_MAX  + 1);
-      // file_options[29] reserved (was sharpness — always ignored)
+      // Slot 29 held the sharpness in old versions, so only accept our own value
+      option_frame_blend = (file_options[29] == FRAME_BLEND_CONFIG_AUTO) ? 2 :
+                           (file_options[29] == FRAME_BLEND_CONFIG_ON);
       option_grid       = file_options[30] % (GRID_MAX       + 1);
-      option_color_r    = file_options[31] % (COLOR_RGB_MAX  + 1);
-      option_color_g    = file_options[32] % (COLOR_RGB_MAX  + 1);
-      option_color_b    = file_options[33] % (COLOR_RGB_MAX  + 1);
 
       // Update memory timing when loading config
       set_compatibility_mode(option_compatibility_mode);
@@ -3373,9 +3608,9 @@ s32 load_config_file(void)
     return 0;
   }
 
-  option_screen_scale = SCALED_X15_GU;
-  option_screen_mag = 170;
-  option_screen_filter = FILTER_BILINEAR;
+  option_screen_scale = SCALED_USER;
+  option_screen_mag = SCREEN_MAG_FULL;
+  option_screen_filter = FILTER_SHARP_BILINEAR;
   psp_fps_debug = 0;
   option_sound_volume = 10;
   option_stack_optimize = 1;
@@ -3385,21 +3620,55 @@ s32 load_config_file(void)
   option_enable_analog = 0;
   option_analog_sensitivity = 4;
   option_language = 1;  // Default to English
-  option_color_correction = COLOR_CORRECTION_OFF;  // Default to Off
-  option_brightness = BRIGHTNESS_DEFAULT;
-  option_contrast   = CONTRAST_DEFAULT;
-  option_saturation = SATURATION_DEFAULT;
-  option_colortemp  = COLORTEMP_DEFAULT;
   option_grid       = GRID_DEFAULT;
+  option_frame_blend = 2;
   option_button_mapping = 0;  // Default to X/O mapping
   option_resume_on_boot = 0;  // Default to Off
   option_auto_save_state = 0; // Default to Off
 
-  rebuild_combined_lut();
-
   return -1;
 }
 
+
+// Returns 1 if the directory exists and holds at least one entry.
+static u8 dir_has_entries(const char *path)
+{
+  SceIoDirent entry;
+  u8 found = 0;
+  SceUID dir = sceIoDopen(path);
+
+  if (dir < 0)
+    return 0;
+
+  memset(&entry, 0, sizeof(entry));
+  while (found == 0 && sceIoDread(dir, &entry) > 0)
+  {
+    if (strcmp(entry.d_name, ".") != 0 && strcmp(entry.d_name, "..") != 0)
+      found = 1;
+    memset(&entry, 0, sizeof(entry));
+  }
+
+  sceIoDclose(dir);
+  return found;
+}
+
+// Up to v1.0.43, a dir.ini line ending in LF lost the last character of its value
+// ("save" was used as "sav"). If that directory holds files, keep using it, so that
+// existing saves and states stay visible. path must end in '/'.
+static void use_truncated_directory(char *path)
+{
+  char old_path[256];
+  u32 len = strlen(path);
+
+  if (len < 3 || len >= sizeof(old_path) || path[len - 3] == '/')
+    return;
+
+  strcpy(old_path, path);
+  strcpy(&old_path[len - 2], "/");
+
+  if (dir_has_entries(old_path) != 0)
+    strcpy(path, old_path);
+}
 
 s32 load_dir_cfg(char *file_name)
 {
@@ -3493,9 +3762,17 @@ s32 load_dir_cfg(char *file_name)
   {
     while (fgets(current_line, 256, dir_config))
     {
-      if (parse_config_line(current_line, current_variable, current_value) != -1)
+      u8 lf_only = (strchr(current_line, '\n') != NULL) && (strchr(current_line, '\r') == NULL);
+
+      if (parse_config_line(current_line, current_variable, current_value) != -1 &&
+          current_value[0] != 0)
       {
+        u8 has_slash = (current_value[strlen(current_value) - 1] == '/');
+
         add_launch_directory();
+
+        if (lf_only != 0 && has_slash == 0)
+          use_truncated_directory(current_value);
 
         set_directory(dir_roms,  item_roms);
         set_directory(dir_save,  item_save);

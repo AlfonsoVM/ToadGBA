@@ -30,6 +30,7 @@
 // #define SOUND_FREQUENCY (44100)
 
 extern u32 sound_pause;
+extern u8 sound_on;
 
 extern volatile u32 gbc_sound_update;
 void update_gbc_sound(u32 cpu_ticks);

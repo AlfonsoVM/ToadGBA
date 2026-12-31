@@ -34,14 +34,14 @@ PSP_MAIN_THREAD_PARAMS(PRIORITY, STACK_SIZE_KB, ATTRIBUTE);
 PSP_HEAP_SIZE_KB(-800);
 
 
-u32 option_screen_scale = SCALED_X15_GU;
-u32 option_screen_mag = 170;
-u32 option_screen_filter = FILTER_BILINEAR;
+u32 option_screen_scale = SCALED_USER;
+u32 option_screen_mag = SCREEN_MAG_FULL;
+u32 option_screen_filter = FILTER_SHARP_BILINEAR;
 u32 option_sound_volume = 10;
 u32 option_stack_optimize = 1;
 u32 option_compatibility_mode = 0;
 u32 option_boot_mode = 0;
-u32 option_update_backup = 0;
+u32 option_update_backup = 1;
 u32 option_screen_capture_format = 0;
 u32 option_enable_analog = 0;
 u32 option_analog_sensitivity = 4;
@@ -56,7 +56,7 @@ u32 option_overlay_offset_y = 56;   // Y offset for game screen (0-112) - defaul
 
 u32 option_frameskip_type = FRAMESKIP_SMART;
 u32 option_frameskip_value = 3;
-u32 option_clock_speed = PSP_CLOCK_333;
+u32 option_clock_speed = PSP_CLOCK_AUTO;
 
 char main_path[MAX_PATH];
 
@@ -67,15 +67,11 @@ u32 sleep_flag = 0;
 
 u32 synchronize_flag = 1;
 u32 psp_fps_debug = 0;
-u32 option_color_correction = COLOR_CORRECTION_OFF;
-u32 option_brightness = BRIGHTNESS_DEFAULT;
-u32 option_contrast   = CONTRAST_DEFAULT;
-u32 option_saturation = SATURATION_DEFAULT;
-u32 option_colortemp  = COLORTEMP_DEFAULT;
 u32 option_grid       = GRID_DEFAULT;
-u32 option_color_r    = COLOR_RGB_DEFAULT;
-u32 option_color_g    = COLOR_RGB_DEFAULT;
-u32 option_color_b    = COLOR_RGB_DEFAULT;
+u32 option_frame_blend = 2;  // 0 = off, 1 = on, 2 = auto (only if the game flickers)
+
+// Number of the GBA frame that is being emulated, drawn or not
+u32 emulated_frame = 0;
 u32 option_button_mapping = 0;  // 0 = X/O (X confirm, O cancel), 1 = O/X (O confirm, X cancel)
 u32 option_resume_on_boot = 0;  // 0 = off, 1 = on
 u32 option_auto_save_state = 0; // 0 = off, 1 = on
@@ -83,6 +79,11 @@ u32 fast_forward_speed = 0;  // 0 = 1x (off), 1 = 2x, 2 = 3x
 
 u32 real_frame_count = 0;
 u32 virtual_frame_count = 0;
+
+// When the emulation of this frame started, after all the waits
+static u64 frame_start_us = 0;
+// What the last frame waited for the GE, that does not depend on the CPU
+static u32 ge_wait_us = 0;
 
 
 typedef enum
@@ -157,6 +158,7 @@ static int callback_thread(SceSize args, void *argp);
 static void vblank_interrupt_handler(u32 sub, u32 *parg);
 
 static void synchronize(void);
+static void clear_old_text(void);
 static void psp_sleep_loop(void);
 
 #define scePowerSetClockFrequency371  scePower_EBD177D6
@@ -394,10 +396,13 @@ u32 update_gba(void)
           // Transition from vrefresh to vblank
           dispstat |= 0x01;
 
+          render_pending_lines();
+
           if (update_input() != 0)
             continue;
 
           if (!skip_next_frame) {
+            clear_old_text();
             (*update_screen)();
           }
 
@@ -430,11 +435,20 @@ u32 update_gba(void)
             update_backup();
 
           process_cheats();
+          watch_backlight();
 
           u32 draw_this_frame = skip_next_frame ^ 0x01;
 
+          const u64 ge_start_us = ticker();
+          finish_screen();
+          ge_wait_us = (u32)(ticker() - ge_start_us);
+
           synchronize();
           synchronize_sound();
+
+          // The time spent waiting for the vblank or for the sound is not work. It was
+          // seen as a slow frame, that made the clock go up and Smart skip an image.
+          frame_start_us = ticker();
 
           __draw_volume_status(draw_this_frame);
 
@@ -537,15 +551,195 @@ static void vblank_interrupt_handler(u32 sub, u32 *parg)
   vblank_count++;
 }
 
+// The FPS and the fast forward mark can be outside of the game image, where nothing is
+// drawn over them. Clear them when they change, in both frame buffers.
+
+#define NOTICE_Y (PSP_SCREEN_HEIGHT - FONTHEIGHT - 2)
+
+extern int overlay_needs_update;
+
+static char notice_text[80];
+static u32 notice_frames = 0;
+static u32 notice_number = 0;
+
+void show_game_notice(const char *text, u32 frames)
+{
+  snprintf(notice_text, sizeof(notice_text), "%s", text);
+  notice_frames = frames;
+  notice_number++;
+}
+
+static void draw_game_notice(void)
+{
+  if (notice_frames != 0)
+    print_string(notice_text, (PSP_SCREEN_WIDTH - (print_width(notice_text) * FONTWIDTH)) / 2, NOTICE_Y, COLOR15_WHITE, COLOR15_BLACK);
+}
+
+static void clear_old_notice(void)
+{
+  static u32 last_notice = 0;
+  static u32 frames_to_clear = 0;
+  u32 notice = (notice_frames != 0) ? notice_number : 0;
+
+  if (notice != last_notice)
+  {
+    // There is nothing to clear before the first one
+    if (last_notice != 0)
+      frames_to_clear = 2;
+
+    last_notice = notice;
+  }
+
+  if (frames_to_clear != 0)
+  {
+    char spaces[(PSP_SCREEN_WIDTH / FONTWIDTH) + 1];
+
+    frames_to_clear--;
+    memset(spaces, ' ', sizeof(spaces) - 1);
+    spaces[sizeof(spaces) - 1] = 0;
+    print_string(spaces, 0, NOTICE_Y, COLOR15_BLACK, COLOR15_BLACK);
+
+    // It may have cleared a part of the frame around the game too
+    overlay_needs_update = 1;
+  }
+}
+
+static void clear_old_text(void)
+{
+  static u32 last_text = 0;
+  static u32 frames_to_clear = 0;
+  u32 text = ((psp_fps_debug != 0) ? 0x01 : 0) | ((synchronize_flag == 0) ? 0x02 : 0);
+
+  if (text != last_text)
+  {
+    last_text = text;
+    frames_to_clear = 2;
+  }
+
+  clear_old_notice();
+
+  if (frames_to_clear != 0)
+  {
+    frames_to_clear--;
+    print_string("      ", 0, 0, COLOR15_BLACK, COLOR15_BLACK);
+    print_string("      ", 0, 12, COLOR15_BLACK, COLOR15_BLACK);
+  }
+}
+
+
+// The automatic clock. It goes down one step when the frames of a while would have finished
+// in time with it, and goes up when several of them do not. One slow frame alone is normal
+// and is not a reason to change. Only the divider of the CPU changes: the bus, the RAM and
+// the GE are always at the maximum.
+
+#define AUTO_CLOCK_STEPS     4
+#define AUTO_CLOCK_GOOD_US   14000   // of the 16667 of a frame
+#define AUTO_CLOCK_LATE_US   16200
+#define AUTO_CLOCK_WINDOW    60      // frames
+#define AUTO_CLOCK_MAX_LATE  3       // in a window
+#define AUTO_CLOCK_MAX_SLOW  2
+#define AUTO_CLOCK_SETTLE    4       // frames after a change, that takes some time itself
+#define AUTO_CLOCK_MAX_WAIT  8       // windows
+
+static const u16 auto_clock_mhz[AUTO_CLOCK_STEPS] = { 333, 266, 222, 166 };
+static u32 auto_clock_step = 0;
+static u32 auto_clock_settle = 0;
+static u32 auto_clock_frames = 0;
+static u32 auto_clock_late = 0;
+static u32 auto_clock_slow = 0;
+static u32 auto_clock_good = 0;      // good windows in a row
+static u32 auto_clock_wait = 1;      // the ones that are needed to go down
+
+static void clear_auto_clock_window(void)
+{
+  auto_clock_frames = 0;
+  auto_clock_late = 0;
+  auto_clock_slow = 0;
+}
+
+static void set_auto_clock_step(u32 step)
+{
+  auto_clock_step = step;
+  auto_clock_settle = AUTO_CLOCK_SETTLE;
+  auto_clock_good = 0;
+  clear_auto_clock_window();
+
+  if (__scePowerSetClockFrequency != NULL)
+    (*__scePowerSetClockFrequency)(333, auto_clock_mhz[step], 166);
+}
+
+// The time of a frame in another step. It is less than this, because the RAM is as fast
+// as before.
+
+static u32 get_auto_clock_time(u32 work_us, u32 step)
+{
+  return ((work_us * auto_clock_mhz[auto_clock_step]) / auto_clock_mhz[step]) + ge_wait_us;
+}
+
+static void update_auto_clock(u32 frame_us, u32 is_late)
+{
+  static u32 calm_windows = 0;
+  const u32 work_us = (frame_us > ge_wait_us) ? (frame_us - ge_wait_us) : 0;
+
+  if (auto_clock_settle != 0)
+  {
+    auto_clock_settle--;
+    return;
+  }
+
+  if ((is_late != 0) || (frame_us > AUTO_CLOCK_LATE_US))
+    auto_clock_late++;
+
+  if ((auto_clock_step < (AUTO_CLOCK_STEPS - 1)) &&
+      (get_auto_clock_time(work_us, auto_clock_step + 1) > AUTO_CLOCK_GOOD_US))
+    auto_clock_slow++;
+
+  if (auto_clock_late >= AUTO_CLOCK_MAX_LATE)
+  {
+    calm_windows = 0;
+
+    if (auto_clock_step != 0)
+    {
+      u32 step = auto_clock_step - 1;
+
+      while ((step != 0) && (get_auto_clock_time(work_us, step) > AUTO_CLOCK_GOOD_US))
+        step--;
+
+      set_auto_clock_step(step);
+      auto_clock_wait = LIMIT_MAX(auto_clock_wait * 2, AUTO_CLOCK_MAX_WAIT);
+    }
+    else
+    {
+      auto_clock_good = 0;
+      clear_auto_clock_window();
+    }
+
+    return;
+  }
+
+  if (++auto_clock_frames < AUTO_CLOCK_WINDOW)
+    return;
+
+  // Forget the last mistakes little by little
+  if ((++calm_windows >= 10) && (auto_clock_wait > 1))
+  {
+    calm_windows = 0;
+    auto_clock_wait >>= 1;
+  }
+
+  auto_clock_good = (auto_clock_slow <= AUTO_CLOCK_MAX_SLOW) ? (auto_clock_good + 1) : 0;
+
+  if ((auto_clock_step < (AUTO_CLOCK_STEPS - 1)) && (auto_clock_good >= auto_clock_wait))
+    set_auto_clock_step(auto_clock_step + 1);
+  else
+    clear_auto_clock_window();
+}
+
 static void synchronize(void)
 {
   static s32 fps = 60;
   static s32 frames_drawn = 60;
-  // Timestamp recorded at the end of each synchronize() call (after any
-  // vblank wait), used to measure pure GBA frame computation time.
-  static u64 last_sync_end_us = 0;
-
-  // Measure now, before any vblank wait, so that (now_us - last_sync_end_us)
+  // Measure now, before any vblank wait, so that (now_us - frame_start_us)
   // equals the time spent in actual GBA emulation for this frame.
   u64 now_us = ticker();
 
@@ -564,8 +758,13 @@ static void synchronize(void)
     interval_skipped_frames = 0;
   }
 
+  if (notice_frames != 0)
+    notice_frames--;
+
   if (!skip_next_frame)
   {
+    draw_game_notice();
+
     // GBA - sleep mode
     if (reg[CPU_HALT_STATE] == CPU_STOP)
     {
@@ -581,16 +780,22 @@ static void synchronize(void)
     if (psp_fps_debug != 0)
     {
       char print_buffer[80];
-      sprintf(print_buffer, "%02ld(%02ld)",
-              (long)fps, (long)frames_drawn);
+      // Six columns are the black bar at the left of the image at 170%
+      sprintf(print_buffer, "%3ld/%02ld", (long)fps, (long)frames_drawn);
       print_string(print_buffer, 0, 0, COLOR15_WHITE, COLOR15_BLACK);
+
+      if ((option_clock_speed == PSP_CLOCK_AUTO) && (synchronize_flag != 0))
+      {
+        sprintf(print_buffer, "%3d   ", (int)auto_clock_mhz[auto_clock_step]);
+        print_string(print_buffer, 0, 12, COLOR15_WHITE, COLOR15_BLACK);
+      }
     }
   }
 
   if (!synchronize_flag)
   {
     char turbo_msg[32];
-    sprintf(turbo_msg, "%s %lux", MSG[MSG_TURBO], fast_forward_speed + 2);
+    sprintf(turbo_msg, "%s %lux ", MSG[MSG_TURBO], fast_forward_speed + 2);
 
     if (psp_fps_debug != 0)
 	{
@@ -603,6 +808,15 @@ static void synchronize(void)
     used_frameskip_type = FRAMESKIP_MANUAL;
     // Scale skip value with speed: 2x→skip1, 3x→skip2, 4x→skip3
     used_frameskip_value = fast_forward_speed + 1;
+  }
+
+  if ((option_clock_speed == PSP_CLOCK_AUTO) && (frame_start_us != 0))
+  {
+    // With fast forward all the speed is needed
+    if (synchronize_flag != 0)
+      update_auto_clock((u32)(now_us - frame_start_us), real_frame_count > virtual_frame_count);
+    else if (auto_clock_step != 0)
+      set_auto_clock_step(0);
   }
 
   skip_next_frame = 0;
@@ -654,9 +868,9 @@ static void synchronize(void)
   //   - If the reactive already fired this frame (real > virtual), debt is
   //     reset so the predictive doesn't pile on immediately afterwards.
   static s64 smart_debt_us = 0;
-  if (used_frameskip_type == FRAMESKIP_SMART && last_sync_end_us != 0)
+  if (used_frameskip_type == FRAMESKIP_SMART && frame_start_us != 0)
   {
-    smart_debt_us += (s64)(now_us - last_sync_end_us) - 16667LL;
+    smart_debt_us += (s64)(now_us - frame_start_us) - 16667LL;
     // Cap credit at one frame so a stretch of fast frames doesn't suppress
     // the predictive for an unreasonably long time afterwards.
     if (smart_debt_us < -16667LL)
@@ -677,16 +891,38 @@ static void synchronize(void)
     }
   }
 
-  // Record end-of-sync time AFTER any vblank wait so that next frame's
-  // compute-time measurement excludes idle time spent waiting for vsync.
-  last_sync_end_us = ticker();
-
   if (used_frameskip_type == FRAMESKIP_MANUAL)
   {
     frameskip_counter = (frameskip_counter + 1) % (used_frameskip_value + 1);
 
     if (frameskip_counter != 0)
       skip_next_frame = 1;
+  }
+
+  // The games that need frame blending alternate two images, so each frame drawn is
+  // averaged with the last one of the other kind, odd or even. If only frames of the
+  // same kind are being drawn that one gets old, and moving things look double: then
+  // skip one more frame to change to the other kind.
+  // Manual frameskip is regular already, and is left as the user set it.
+  static u32 last_drawn[2];
+  static u32 last_drawn_kind = 0;
+  u32 next_kind;
+
+  emulated_frame++;
+  next_kind = emulated_frame & 1;
+
+  if ((skip_next_frame == 0) && (synchronize_flag != 0) && (frame_blend_is_active() != 0) &&
+      (used_frameskip_type == FRAMESKIP_AUTO || used_frameskip_type == FRAMESKIP_SMART) &&
+      (next_kind == last_drawn_kind) &&
+      ((emulated_frame - last_drawn[next_kind ^ 1]) > FRAME_BLEND_MAX_AGE))
+  {
+    skip_next_frame = 1;
+  }
+
+  if (skip_next_frame == 0)
+  {
+    last_drawn[next_kind] = emulated_frame;
+    last_drawn_kind = next_kind;
   }
 
   interval_skipped_frames += skip_next_frame;
@@ -826,11 +1062,9 @@ static void load_bios_file(void)
 
   sprintf(filename, "%sgba_bios.bin", main_path);
 
+  // The original BIOS is optional
   if (load_bios(filename) < 0)
-  {
-    error_msg(MSG[MSG_ERR_BIOS_NONE], CONFIRMATION_QUIT);
-    quit();
-  }
+    load_free_bios();
 }
 
 static void setup_main(void)
@@ -867,11 +1101,15 @@ static void setup_main(void)
     enable_home_menu = 1;
 
   load_config_file();
+  load_picture_config_file();
+
+  keep_backlight();
 
   setup_callbacks();
   sceImposeSetHomePopup(enable_home_menu ^ 1);
 
   load_setting_cfg();
+  create_cover_folder();
   load_bios_file();
 
   init_gamepak_buffer();
@@ -885,7 +1123,8 @@ static void setup_main(void)
 
 int user_main(int argc, char *argv[])
 {
-  char load_filename[MAX_FILE];
+  char load_filename[MAX_PATH];
+  u32 is_started = 0;
   const char *file_ext[] = { ".zip", ".gba", ".bin", ".agb", ".gbz", NULL };
 
   setup_main();
@@ -910,8 +1149,8 @@ int user_main(int argc, char *argv[])
     char last_game_path[MAX_PATH];
     if (load_last_played_game(last_game_path, MAX_PATH) == 0) {
       
-      // Check if it's already a full path (starts with "ms0:") or just a filename
-      if (strncmp(last_game_path, "ms0:", 4) != 0) {
+      // Old versions saved only the name of the file if it was in the folder of games
+      if ((last_game_path[0] != '/') && (strstr(last_game_path, ":/") == NULL)) {
         // It's just a filename, construct full path
         char temp_filename[MAX_PATH];
         strcpy(temp_filename, last_game_path);
@@ -953,29 +1192,36 @@ int user_main(int argc, char *argv[])
 
   if (argc > 1)
   {
-    if (load_gamepak((char *)argv[1]) < 0)
+    const s32 load_result = load_gamepak((char *)argv[1]);
+
+    if (load_result < 0)
     {
       clear_screen(COLOR32_BLACK);
-      error_msg(MSG[MSG_ERR_LOAD_GAMEPACK], CONFIRMATION_QUIT);
+      error_msg(MSG[(load_result == LOAD_ERROR_ZIP_SIZE) ? MSG_ERR_ZIP_SIZE : MSG_ERR_LOAD_GAMEPACK], CONFIRMATION_QUIT);
       quit();
     }
   }
   else
   {
+    // The menu starts the game that it loads, with its state if it has one
     if (load_file(file_ext, load_filename, dir_roms) < 0)
     {
       menu();
+      is_started = 1;
     }
     else
     {
       // load_file() sets cwd to the directory containing the selected file and writes
       // either a bare filename (normal pick) or a full path (recent game) into load_filename.
       // Pass it straight to load_gamepak — same as menu_load_file() does.
-      if (load_gamepak(load_filename) < 0)
+      const s32 load_result = load_gamepak(load_filename);
+
+      if (load_result < 0)
       {
         clear_screen(COLOR32_BLACK);
-        error_msg(MSG[MSG_ERR_LOAD_GAMEPACK], CONFIRMATION_CONT);
+        error_msg(MSG[(load_result == LOAD_ERROR_ZIP_SIZE) ? MSG_ERR_ZIP_SIZE : MSG_ERR_LOAD_GAMEPACK], CONFIRMATION_CONT);
         menu();
+        is_started = 1;
       }
       else
       {
@@ -1005,7 +1251,13 @@ int user_main(int argc, char *argv[])
     }
   }
 
-  reset_gba();
+  if (is_started == 0)
+  {
+    reset_gba();
+
+    if (option_auto_save_state != 0)
+      load_auto_resume_state();
+  }
 
   set_cpu_clock(option_clock_speed);
 
@@ -1034,6 +1286,7 @@ void quit(void)
   
   update_backup_immediately();
   save_config_file();
+  restore_backlight();
 
   sound_term();
   memory_term();
@@ -1061,6 +1314,8 @@ void reset_gba(void)
 
 static void psp_sleep_loop(void)
 {
+  finish_screen();
+
   if (FILE_CHECK_VALID(gamepak_file_large))
   {
     s32 i;
@@ -1116,6 +1371,9 @@ static int power_callback(int unknown, int powerInfo, void *arg)
   if ((powerInfo & PSP_POWER_CB_RESUME_COMPLETE) != 0)
   {
     psp_sound_frequency(SOUND_SAMPLES, SOUND_FREQUENCY);
+
+    // The PSP wakes up with its own light
+    keep_backlight();
 
     sleep_flag = 0;
   }
@@ -1222,6 +1480,13 @@ void error_msg(const char *text, u8 confirm)
 int set_cpu_clock(u32 psp_clock)
 {
   int ret = -1;
+
+  if (psp_clock == PSP_CLOCK_AUTO)
+  {
+    auto_clock_wait = 1;
+    set_auto_clock_step(0);
+    return 0;
+  }
 
   if (__scePowerSetClockFrequency != NULL)
   {

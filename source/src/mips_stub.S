@@ -1248,7 +1248,8 @@ execute_load_io_u8:
   lui $2, %hi(io_registers)       # generate upper address (delay)
   ins $2, $4, 0, 10               # generate offset
 
-  lbu $1, %lo(io_registers + 0x400)($2)
+  addiu $1, $2, %lo(io_registers) # the readable map comes after the registers
+  lbu $1, 0x400($1)
   beq $1, $0, 2f
   nop
   load_u8 io_registers, -1
@@ -1373,7 +1374,8 @@ execute_load_io_s8:
   lui $2, %hi(io_registers)       # generate upper address (delay)
   ins $2, $4, 0, 10               # generate offset
 
-  lbu $1, %lo(io_registers + 0x400)($2)
+  addiu $1, $2, %lo(io_registers) # the readable map comes after the registers
+  lbu $1, 0x400($1)
   beq $1, $0, 2f
   nop
   load_s8 io_registers, -1
@@ -1498,14 +1500,16 @@ execute_load_io_u16:
   lui $2, %hi(io_registers)       # generate upper address (delay)
   ins $2, $4, 0, 10               # generate offset
 
-  lbu $1, %lo(io_registers + 0x400)($2)
+  addiu $1, $2, %lo(io_registers) # the readable map comes after the registers
+  lbu $1, 0x400($1)
   beq $1, $0, 1f
   nop
   load_u16 io_registers, -1
 
 1:
   ins $2, $0, 0, 2
-  lbu $1, %lo(io_registers + 0x400)($2)
+  addiu $1, $2, %lo(io_registers) # the readable map comes after the registers
+  lbu $1, 0x400($1)
   beq $1, $0, 3f
 
   addu $2, $0, $0                 # value = 0 (delay)
@@ -1612,14 +1616,16 @@ execute_load_io_u16u:
   andi $4, $4, 0x3FFE             # generate offset
   addu $2, $2, $4
 
-  lbu $1, %lo(io_registers + 0x400)($2)
+  addiu $1, $2, %lo(io_registers) # the readable map comes after the registers
+  lbu $1, 0x400($1)
   beq $1, $0, 1f
   nop
   load_u16_unaligned io_registers, -1
 
 1:
   ins $2, $0, 0, 2
-  lbu $1, %lo(io_registers + 0x400)($2)
+  addiu $1, $2, %lo(io_registers) # the readable map comes after the registers
+  lbu $1, 0x400($1)
   beq $1, $0, 3f
 
   addu $2, $0, $0                 # value = 0 (delay)
@@ -1762,14 +1768,16 @@ execute_load_io_s16:
   lui $2, %hi(io_registers)       # generate upper address (delay)
   ins $2, $4, 0, 10               # generate offset
 
-  lbu $1, %lo(io_registers + 0x400)($2)
+  addiu $1, $2, %lo(io_registers) # the readable map comes after the registers
+  lbu $1, 0x400($1)
   beq $1, $0, 1f
   nop
   load_s16 io_registers, -1
 
 1:
   ins $2, $0, 0, 2
-  lbu $1, %lo(io_registers + 0x400)($2)
+  addiu $1, $2, %lo(io_registers) # the readable map comes after the registers
+  lbu $1, 0x400($1)
   beq $1, $0, 3f
 
   addu $2, $0, $0                 # value = 0 (delay)
@@ -1872,7 +1880,8 @@ execute_load_io_s16u:
   lui $2, %hi(io_registers)       # generate upper address (delay)
   ins $2, $4, 0, 10               # generate offset
 
-  lbu $1, %lo(io_registers + 0x400)($2)
+  addiu $1, $2, %lo(io_registers) # the readable map comes after the registers
+  lbu $1, 0x400($1)
   beq $1, $0, 2f
   nop
   load_s16_unaligned io_registers, -1
@@ -2013,7 +2022,8 @@ execute_load_io_u32:
   lui $2, %hi(io_registers)       # generate upper address (delay)
   ins $2, $4, 0, 10               # generate offset
 
-  lw $1, %lo(io_registers + 0x400)($2)
+  addiu $1, $2, %lo(io_registers) # the readable map comes after the registers
+  lw $1, 0x400($1)
   beq $1, $0, 3f
 
   srl $1, $1, 16
@@ -2121,7 +2131,8 @@ execute_load_io_u32u1:
   andi $4, $4, 0x3FFC             # generate offset
   addu $2, $2, $4
 
-  lw $1, %lo(io_registers + 0x400)($2)
+  addiu $1, $2, %lo(io_registers) # the readable map comes after the registers
+  lw $1, 0x400($1)
   beq $1, $0, 3f
 
   srl $1, $1, 16
@@ -2232,7 +2243,8 @@ execute_load_io_u32u2:
   andi $4, $4, 0x3FFC             # generate offset
   addu $2, $2, $4
 
-  lw $1, %lo(io_registers + 0x400)($2)
+  addiu $1, $2, %lo(io_registers) # the readable map comes after the registers
+  lw $1, 0x400($1)
   beq $1, $0, 3f
 
   srl $1, $1, 16
@@ -2342,7 +2354,8 @@ execute_load_io_u32u3:
   andi $4, $4, 0x3FFC             # generate offset
   addu $2, $2, $4
 
-  lw $1, %lo(io_registers + 0x400)($2)
+  addiu $1, $2, %lo(io_registers) # the readable map comes after the registers
+  lw $1, 0x400($1)
   beq $1, $0, 3f
 
   srl $1, $1, 16
@@ -2525,7 +2538,8 @@ execute_load_io_u32a:
   lui $2, %hi(io_registers)       # generate upper address (delay)
   ins $2, $4, 0, 10               # generate offset
 
-  lw $1, %lo(io_registers + 0x400)($2)
+  addiu $1, $2, %lo(io_registers) # the readable map comes after the registers
+  lw $1, 0x400($1)
   beq $1, $0, 3f
 
   srl $1, $1, 16
@@ -2607,6 +2621,42 @@ patch_load_u32a:
   patch_handler load_u32a_ftable, 1
 
 
+# Draw the pending lines of the screen before the palette, the VRAM or the OAM
+# changes. It goes first in the handler: only $4, $5, $6 and $ra are in use.
+.macro draw_pending_lines
+  lui $1, %hi(pending_lines)
+  lw $1, %lo(pending_lines)($1)
+  beq $1, $0, no_lines\@
+  nop
+  addiu $sp, $sp, -16
+  sw $ra, 12($sp)                 # jal changes $ra before its delay slot
+  jal draw_pending_lines_now
+  nop
+  lw $ra, 12($sp)
+  addiu $sp, $sp, 16
+no_lines\@:
+.endm
+
+draw_pending_lines_now:
+  addiu $sp, $sp, -16
+  sw $ra, 12($sp)
+  sw $4, 8($sp)
+  sw $5, 4($sp)
+  sw $6, 0($sp)
+
+  save_registers_0                # save registers 1/2
+  jal render_pending_lines
+  save_registers_1                # save registers 2/2 (delay)
+  restore_registers
+
+  lw $6, 0($sp)
+  lw $5, 4($sp)
+  lw $4, 8($sp)
+  lw $ra, 12($sp)
+  jr $ra
+  addiu $sp, $sp, 16              # (delay)
+
+
 # Unsigned 8bit store handlers
 
 execute_store_ignore0_u8:
@@ -2645,10 +2695,14 @@ execute_store_io_u8:
   addiu $17, $17, -1              # waitstate cycles (delay)
 
 execute_store_palette_u8:
+  draw_pending_lines
   translate_region 5, patch_store_u8, palette_ram, 0x3FE
+  lui $1, %hi(palette_update)     # tell video.c that the palette changed
+  sw $1, %lo(palette_update)($1)  # cheap, but the address is non-zero
   store_u8_double palette_ram, -1
 
 execute_store_vram_u8:
+  draw_pending_lines
   region_check 6, patch_store_u8
 
   lui $2, %hi(obj_address)        # $2 = OBJ Tile address (delay)
@@ -2758,14 +2812,19 @@ execute_store_io_u16:
   addiu $17, $17, -1              # waitstate cycles (delay)
 
 execute_store_palette_u16:
+  draw_pending_lines
   translate_region 5, patch_store_u16, palette_ram, 0x3FE
+  lui $1, %hi(palette_update)     # tell video.c that the palette changed
+  sw $1, %lo(palette_update)($1)  # cheap, but the address is non-zero
   store_u16 palette_ram, -1
 
 execute_store_vram_u16:
+  draw_pending_lines
   translate_region_vram_store_align16 patch_store_u16
   store_u16_metadata vram, -1, post_write_metadata_vram
 
 execute_store_oam_u16:
+  draw_pending_lines
   translate_region 7, patch_store_u16, oam_ram, 0x3FE
   lui $1, %hi(oam_update)         # write non-zero to oam_update (delay)
   sw $1, %lo(oam_update)($1)      # cheap, but the address is non-zero
@@ -2773,9 +2832,6 @@ execute_store_oam_u16:
 
 execute_store_rtc_u16:
   rtc_store 8, patch_store_u16
-
-execute_store_ignore9_u16:
-  ignore_region 9, patch_store_u16
 
 execute_store_ignoreA_u16:
   ignore_region 10, patch_store_u16
@@ -2806,7 +2862,7 @@ store_u16_ftable:
   .long execute_store_vram_u16    # 0x06 VRAM
   .long execute_store_oam_u16     # 0x07 OAM RAM
   .long execute_store_rtc_u16     # 0x08 gamepak
-  .long execute_store_ignore9_u16 # 0x09 gamepak
+  .long execute_store_sram_bank_u16 # 0x09 gamepak, SRAM bank of flash cartridges
   .long execute_store_ignoreA_u16 # 0x0A gamepak
   .long execute_store_ignoreB_u16 # 0x0B gamepak
   .long execute_store_ignoreC_u16 # 0x0C gamepak
@@ -2855,14 +2911,19 @@ execute_store_io_u32:
   addiu $17, $17, -1              # waitstate cycles (delay)
 
 execute_store_palette_u32:
+  draw_pending_lines
   translate_region 5, patch_store_u32, palette_ram, 0x3FC
+  lui $1, %hi(palette_update)     # tell video.c that the palette changed
+  sw $1, %lo(palette_update)($1)  # cheap, but the address is non-zero
   store_u32 palette_ram, -2
 
 execute_store_vram_u32:
+  draw_pending_lines
   translate_region_vram_store_align32 patch_store_u32
   store_u32_metadata vram, -2, post_write_metadata_vram
 
 execute_store_oam_u32:
+  draw_pending_lines
   translate_region 7, patch_store_u32, oam_ram, 0x3FC
   lui $1, %hi(oam_update)         # write non-zero to oam_update
   sw $1, %lo(oam_update)($1)      # cheap, but the address is non-zero
@@ -2957,14 +3018,19 @@ execute_store_io_u32a:
   restore_registers_1             # restore registers 2/2
 
 execute_store_palette_u32a:
+  draw_pending_lines
   translate_region 5, patch_store_u32a, palette_ram, 0x3FC
+  lui $1, %hi(palette_update)     # tell video.c that the palette changed
+  sw $1, %lo(palette_update)($1)  # cheap, but the address is non-zero
   store_u32a palette_ram, -2
 
 execute_store_vram_u32a:
+  draw_pending_lines
   translate_region_vram_store_align32 patch_store_u32a
   store_u32a vram, -2
 
 execute_store_oam_u32a:
+  draw_pending_lines
   translate_region 7, patch_store_u32a, oam_ram, 0x3FC
   lui $1, %hi(oam_update)         # write non-zero to oam_update
   sw $1, %lo(oam_update)($1)      # cheap, but the address is non-zero
@@ -3311,8 +3377,9 @@ execute_spsr_restore:
   jr $2                           # jump to it
   restore_registers_1             # restore registers 2/2 (delay)
 
+# User and system modes have no SPSR, so CPSR does not change, but it is still a branch
 no_spsr_restore:
-  jr $ra
+  j mips_indirect_branch_arm
   nop
 
 # $4: new cpsr
@@ -3488,7 +3555,20 @@ execute_arm_translate:
   addu $17, $4, $0                # load cycle counter register
   extract_flags
 
+  lw $1, REG_CPSR($16)            # $1 = CPSR
+  andi $1, $1, 0x20               # a loaded state may be in Thumb mode
+  bne $1, $0, 1f
+  nop
+
   jal block_lookup_address_arm    # lookup initial jump address
+  lw $4, REG_PC($16)              # load PC into $4 (delay)
+
+  restore_registers_0             # restore registers 1/2
+  jr $2                           # jump to return
+  restore_registers_1             # restore registers 2/2 (delay)
+
+1:
+  jal block_lookup_address_thumb  # lookup initial jump address
   lw $4, REG_PC($16)              # load PC into $4 (delay)
 
   restore_registers_0             # restore registers 1/2
@@ -3634,6 +3714,23 @@ iac_loop:
   jr $ra                          # return
   nop
 
+# SRAM bank of the flash cartridges, for ROMs that were patched to save in them
+
+execute_store_sram_bank_u16:
+  region_check 9, patch_store_u16
+  sw $ra, REG_SAVE($16)           # save the return address (delay)
+
+  save_registers_0                # save registers 1/2
+  jal write_sram_bank             # store value out
+  save_registers_1                # save registers 2/2 (delay)
+
+  addiu $17, $17, -1              # waitstate cycles
+
+  lw $ra, REG_SAVE($16)           # restore return address
+  restore_registers_0             # restore registers 1/2
+  jr $ra                          # return
+  restore_registers_1             # restore registers 2/2 (delay)
+
 memory_map_read:
   .space 0x8000
 
@@ -3642,4 +3739,3 @@ reg:
 
 memory_map_write:
   .space 0x8000
-

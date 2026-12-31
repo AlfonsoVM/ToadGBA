@@ -111,7 +111,7 @@ u32 button_repeat = 0;
 GUI_ACTION_TYPE cursor_repeat = CURSOR_NONE;
 
 #define BUTTON_REPEAT_MASK \
- (PSP_CTRL_UP | PSP_CTRL_RIGHT | PSP_CTRL_DOWN | PSP_CTRL_LEFT | PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER)
+ (PSP_CTRL_UP | PSP_CTRL_RIGHT | PSP_CTRL_DOWN | PSP_CTRL_LEFT)
 
 u32 last_buttons = 0;
 u32 button_repeat_timestamp;
@@ -122,7 +122,34 @@ u32 enable_tilt_sensor = 0;
 u32 tilt_sensorX = 0x800;
 u32 tilt_sensorY = 0x800;
 
+u32 gpio_sensor = GPIO_SENSOR_NONE;
+u32 gyro_sensor = 0x700;
+// In the dark: the game asks for it the first time, to adjust the sensor
+u32 solar_sensor_level = 0;
+
+#define GYRO_DEAD_ZONE 24
+#define GYRO_STICK_MAX (127 - GYRO_DEAD_ZONE)
+
+// Each unit of the sensor is 0.88 degrees per second in WarioWare Twisted. With the usual
+// sensitivity, 4, the stick turns at most 240 degrees per second. The lowest one is half of
+// that, because some games need fast turns.
+#define GYRO_RANGE(sensitivity) ((275 * (4 + (s32)(sensitivity))) / 8)
+
 static void trigger_key(u32 key);
+
+// For the PSP only the buttons are activity, so playing with the stick alone would make
+// the screen go dark
+#define STICK_ACTIVE 40
+
+static void keep_screen_on(const SceCtrlData *ctrl_data)
+{
+  const s32 x = (s32)ctrl_data->Lx - 128;
+  const s32 y = (s32)ctrl_data->Ly - 128;
+
+  if (((ctrl_data->Buttons & PSP_CTRL_HOLD) == 0) &&
+      ((x < -STICK_ACTIVE) || (x > STICK_ACTIVE) || (y < -STICK_ACTIVE) || (y > STICK_ACTIVE)))
+    scePowerTick(0);
+}
 
 
 static void trigger_key(u32 key)
@@ -170,6 +197,8 @@ GUI_ACTION_TYPE get_gui_input(void)
   u32 inv_analog_sensitivity = 255 - analog_sensitivity;
 
   sceCtrlReadBufferPositive(&ctrl_data, 1);
+  watch_backlight();
+  keep_screen_on(&ctrl_data);
 
   if ((option_enable_analog != 0) && ((ctrl_data.Buttons & PSP_CTRL_HOLD) == 0))
   {
@@ -224,6 +253,9 @@ GUI_ACTION_TYPE get_gui_input(void)
   if ((new_buttons & PSP_CTRL_SQUARE) != 0)
     new_button = CURSOR_BACK;
 
+  if ((new_buttons & PSP_CTRL_TRIANGLE) != 0)
+    new_button = CURSOR_FAVORITE;
+
   if (new_button != CURSOR_NONE)
   {
     button_repeat_timestamp = ctrl_data.TimeStamp;
@@ -271,6 +303,68 @@ GUI_ACTION_TYPE get_gui_input_fs_hold(u32 button_id)
   return new_button;
 }
 
+// What SELECT and another button do
+u32 option_shortcuts = 1;
+u32 option_shortcut_triangle = SHORTCUT_FAST_FORWARD;
+u32 option_shortcut_square = SHORTCUT_FPS;
+
+static const u8 shortcut_action[SHORTCUTS] =
+{
+  BUTTON_ID_FASTFORWARD, BUTTON_ID_FPS, BUTTON_ID_LOADSTATE, BUTTON_ID_SAVESTATE, BUTTON_ID_MENU, BUTTON_ID_NONE
+};
+
+static u32 shortcut_buttons = 0;
+
+// 2x, 3x and normal again
+
+static void change_fast_forward(void)
+{
+  if (synchronize_flag != 0)
+  {
+    synchronize_flag = 0;
+    fast_forward_speed = 0;
+  }
+  else if (fast_forward_speed == 0)
+  {
+    fast_forward_speed = 1;
+  }
+  else
+  {
+    synchronize_flag = 1;
+    fast_forward_speed = 0;
+  }
+}
+
+// The buttons that are for the emulator and not for the game. Returns 1 if the game is not
+// where it was.
+
+static u32 run_emulator_action(u32 button_id)
+{
+  switch (button_id)
+  {
+    case BUTTON_ID_MENU:
+      return menu();
+
+    case BUTTON_ID_LOADSTATE:
+      action_loadstate();
+      return 1;
+
+    case BUTTON_ID_SAVESTATE:
+      action_savestate();
+      break;
+
+    case BUTTON_ID_FASTFORWARD:
+      change_fast_forward();
+      break;
+
+    case BUTTON_ID_FPS:
+      psp_fps_debug ^= 1;
+      break;
+  }
+
+  return 0;
+}
+
 u32 update_input(void)
 {
   SceCtrlData ctrl_data = { 0, };
@@ -289,9 +383,34 @@ u32 update_input(void)
   if (__sceCtrlPeekBufferPositive)
     (*__sceCtrlPeekBufferPositive)(&ctrl_data, 1);
 
+  keep_screen_on(&ctrl_data);
+
   buttons = ctrl_data.Buttons & 0x0003FFFF;
 
-  if ((option_enable_analog != 0) && ((ctrl_data.Buttons & PSP_CTRL_HOLD) == 0))
+  // The analog stick is the speed of the turn. There is no other way to play with it, so it
+  // does not depend on the option that turns the stick on
+  if (gpio_sensor == GPIO_SENSOR_GYRO)
+  {
+    s32 turn = (s32)ctrl_data.Lx - 128;
+
+    if (((ctrl_data.Buttons & PSP_CTRL_HOLD) != 0) || ((turn > -GYRO_DEAD_ZONE) && (turn < GYRO_DEAD_ZONE)))
+      turn = 0;
+    else
+      turn = (turn > 0) ? (turn - GYRO_DEAD_ZONE) : (turn + GYRO_DEAD_ZONE);
+
+    // Between a square and a cube: half of the way is a sixth of the speed, so the slow
+    // turns are easy to do
+    {
+      const s32 way = (turn < 0) ? -turn : turn;
+      const s32 slow = ((3 * GYRO_STICK_MAX) + (7 * way)) / 10;
+
+      turn = (turn * way * slow * GYRO_RANGE(option_analog_sensitivity)) /
+       (GYRO_STICK_MAX * GYRO_STICK_MAX * GYRO_STICK_MAX);
+    }
+
+    gyro_sensor = 0x700 + turn;
+  }
+  else if ((option_enable_analog != 0) && ((ctrl_data.Buttons & PSP_CTRL_HOLD) == 0))
   {
     if (enable_tilt_sensor != 0)
     {
@@ -324,46 +443,42 @@ u32 update_input(void)
   non_repeat_buttons = (last_buttons ^ buttons) & buttons;
   last_buttons = buttons;
 
-  // Check for SELECT + R combination to toggle fast forward speed
-  if ((buttons & PSP_CTRL_SELECT) && (non_repeat_buttons & PSP_CTRL_RTRIGGER))
+  // SELECT + up or down: more or less sun
+  if ((gpio_sensor == GPIO_SENSOR_SOLAR) && (option_shortcuts != 0) && ((buttons & PSP_CTRL_SELECT) != 0))
   {
-    if (synchronize_flag == 0)  // Fast forward is active
+    if (((non_repeat_buttons & PSP_CTRL_UP) != 0) && (solar_sensor_level < (SOLAR_LEVELS - 1)))
+      solar_sensor_level++;
+
+    if (((non_repeat_buttons & PSP_CTRL_DOWN) != 0) && (solar_sensor_level > 0))
+      solar_sensor_level--;
+
+    if ((buttons & (PSP_CTRL_UP | PSP_CTRL_DOWN)) != 0)
     {
-      if (fast_forward_speed == 1)  // Currently at 3x
-      {
-        // Go back to 1x (disable fast forward)
-        synchronize_flag = 1;
-        fast_forward_speed = 0;
-      }
-      else
-      {
-        // Go from 2x to 3x
-        fast_forward_speed = 1;
-      }
+      char text[40];
+
+      snprintf(text, sizeof(text), MSG[MSG_NOTICE_SUN], (int)solar_sensor_level, SOLAR_LEVELS - 1);
+      show_game_notice(text, 90);
+      return 0;
     }
-    else
+  }
+
+  // The shortcuts with SELECT. The GBA does not have these two buttons, so no game uses them.
+  if ((option_shortcuts != 0) && ((buttons & PSP_CTRL_SELECT) != 0))
+  {
+    const u32 button = ((non_repeat_buttons & PSP_CTRL_TRIANGLE) != 0) ? PSP_CTRL_TRIANGLE : (non_repeat_buttons & PSP_CTRL_SQUARE);
+    const u32 action = shortcut_action[(button == PSP_CTRL_TRIANGLE) ? option_shortcut_triangle : option_shortcut_square];
+
+    if ((button != 0) && (action != BUTTON_ID_NONE))
     {
-      // Enable fast forward at 2x speed
-      synchronize_flag = 0;
-      fast_forward_speed = 0;  // Start at 2x
+      shortcut_buttons |= button;
+      return run_emulator_action(action);
     }
-    return 0;
   }
 
-  // Check for SELECT + Square combination to toggle FPS display
-  if ((buttons & PSP_CTRL_SELECT) && (non_repeat_buttons & PSP_CTRL_SQUARE))
-  {
-    psp_fps_debug ^= 1;
-    return 0;
-  }
-
-  // Check for SELECT + Triangle combination to toggle fast path
-  if ((buttons & PSP_CTRL_SELECT) && (non_repeat_buttons & PSP_CTRL_TRIANGLE))
-  {
-    fast_path_enabled ^= 1;
-    return 0;
-  }
-
+  // Until it is released, the button of a shortcut does nothing in the game
+  shortcut_buttons &= buttons;
+  buttons &= ~shortcut_buttons;
+  non_repeat_buttons &= ~shortcut_buttons;
 
   if ((enable_home_menu != 0) && ((non_repeat_buttons & PSP_CTRL_HOME) != 0))
   {
@@ -405,46 +520,11 @@ u32 update_input(void)
   {
     if ((non_repeat_buttons & button_psp_mask_to_config[i]) != 0)
     {
-      switch (gamepad_config_map[i])
-      {
-        case BUTTON_ID_MENU:
-          return menu();
+      button_id = gamepad_config_map[i];
 
-        case BUTTON_ID_LOADSTATE:
-          action_loadstate();
-          return 1;
-
-        case BUTTON_ID_SAVESTATE:
-          action_savestate();
-          return 0;
-
-        case BUTTON_ID_FASTFORWARD:
-          if (synchronize_flag == 0)  // Fast forward is active
-          {
-            if (fast_forward_speed == 1)  // Currently at 3x
-            {
-              // Go back to 1x (disable fast forward)
-              synchronize_flag = 1;
-              fast_forward_speed = 0;
-            }
-            else
-            {
-              // Go from 2x to 3x
-              fast_forward_speed = 1;
-            }
-          }
-          else
-          {
-            // Enable fast forward at 2x speed
-            synchronize_flag = 0;
-            fast_forward_speed = 0;  // Start at 2x
-          }
-          return 0;
-
-        case BUTTON_ID_FPS:
-          psp_fps_debug ^= 1;
-          return 0;
-      }
+      if ((button_id == BUTTON_ID_MENU) || (button_id == BUTTON_ID_LOADSTATE) || (button_id == BUTTON_ID_SAVESTATE) ||
+          (button_id == BUTTON_ID_FASTFORWARD) || (button_id == BUTTON_ID_FPS))
+        return run_emulator_action(button_id);
     }
 
     if ((buttons & button_psp_mask_to_config[i]) != 0)

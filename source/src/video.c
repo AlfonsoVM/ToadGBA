@@ -19,28 +19,12 @@
  */
 
 #include "common.h"
-#include "gba_cc_lut.h"
 #include "volume_icon.c"
 
-// Optimized color correction lookup tables (dynamically allocated)
-static u16 *gpsp_color_lut   = NULL;
-static u16 *retro_color_lut  = NULL;
-static u16 *agb101_color_lut = NULL;  // GBA SP AGS-101 backlit screen
-static u16 *lcd_dim_lut      = NULL;  // Original GBA unlit LCD
-static u16 *combined_lut     = NULL;  // Merged color+brightness LUT (single scanline pass)
-static u8 color_luts_initialized = 0;
-static u8 lut_is_identity    = 0;     // 1 when combined_lut is identity (all settings neutral)
-// Per-channel LUTs: 32 bytes each (~6 cache lines total), stay hot across all 160 scanlines.
-// Active when adjustments are channel-separable (no saturation, no color correction, no RGB boost).
-// Covers the common "just tweaked brightness/contrast/colortemp" case without 64 KB LUT thrash.
-static u8 chan_lut_r[32];
-static u8 chan_lut_g[32];
-static u8 chan_lut_b[32];
-static u8 lut_is_separable   = 0;    // 1 = use chan_lut_r/g/b instead of combined_lut
 static u8 gpu_tex_is_2x      = 0;     // 1 when GPU texture is pointing at scale2x_buffer
 
-// Forward declaration
-void rebuild_combined_lut(void);
+// The colors that are drawn (see update_screen_palette)
+static u16 __attribute__((aligned(64))) screen_palette[512];
 
 // Global function pointers
 void (*update_screen)(void);
@@ -51,12 +35,13 @@ int (*__draw_volume_status)(int draw);
 #define render_scanline_dest_alpha          u32
 #define render_scanline_dest_alpha_obj      u32
 #define render_scanline_dest_color16        u16
+#define render_scanline_dest_direct         u16
+#define render_scanline_dest_direct_add     u16
 #define render_scanline_dest_color32        u32
+#define render_scanline_dest_partial_obj    u32
 #define render_scanline_dest_partial_alpha  u32
 #define render_scanline_dest_copy_tile      u16
 #define render_scanline_dest_copy_bitmap    u16
-
-#define WINDOW_INSIDE  0x8000
 
 #define TEXTURE_SIZE (256 * 256 * 2)
 #define VOLICON_OFFSET (GBA_SCREEN_HEIGHT + 32)
@@ -68,8 +53,22 @@ int (*__draw_volume_status)(int draw);
 s32 ALIGN_DATA affine_reference_x[2];
 s32 ALIGN_DATA affine_reference_y[2];
 
+// The renderers use the state that the line had when it ended, not the current one.
+#define LINE_REGISTERS (REG_BLDY + 2)
+
+static u16 ALIGN_DATA line_registers[LINE_REGISTERS];
+static s32 line_affine_x[2];
+static s32 line_affine_y[2];
+
+#define io_registers line_registers
+#define affine_reference_x line_affine_x
+#define affine_reference_y line_affine_y
+
 
 static u32 ALIGN_PSPDATA display_list[512];
+static u32 ALIGN_PSPDATA display_list_blend[512];
+static u32 ALIGN_PSPDATA display_list_pass1[256];
+static u32 ALIGN_PSPDATA display_list_grid[256];
 static u32 ALIGN_PSPDATA display_list_0[256];
 static u32 ALIGN_PSPDATA display_list_s2x[256];      // Sharp Bilinear: scale2x_buffer → framebuffer
 
@@ -85,48 +84,15 @@ static u16 *scale2x_buffer = (u16 *)(0x4000000 + (PSP_FRAME_SIZE * 2) + (256 * 2
 // VRAM-relative offset of scale2x_buffer for sceGuDrawBuffer (GE uses offsets from VRAM base).
 #define SCALE2X_VRAM_OFFSET  (PSP_FRAME_SIZE * 2 + TEXTURE_SIZE)
 
-// Grid filter — simulates GBA LCD pixel grid
-// 0=off, 1=subtle (horizontal lines only), 2=full grid (GBA-accurate)
-#define GRID_MIN     0
-#define GRID_DEFAULT 0
-#define GRID_MAX     2
+// Frame blending buffers in VRAM, right after scale2x_buffer. Same layout as
+// screen_texture, but only the 160 lines in use.
+#define BLEND_SIZE              (GBA_LINE_SIZE * GBA_SCREEN_HEIGHT * 2)
+#define BLEND_MIX_VRAM_OFFSET   (SCALE2X_VRAM_OFFSET + SCALE2X_LINE_SIZE * SCALE2X_H * 2)
+#define BLEND_LAST_VRAM_OFFSET  (BLEND_MIX_VRAM_OFFSET + BLEND_SIZE) // even frames, then odd ones
+static u16 *blend_mix_texture  = (u16 *)(0x4000000 + BLEND_MIX_VRAM_OFFSET);
 
-// Per-channel darkening LUTs — 32 bytes each (fit in one cache line each, stay hot).
-// lut[i] = floor(i * factor / 32) for i = 0..31.
-// 192 KB of full-pixel LUTs eliminated — random pixel access no longer causes cache thrash.
-static const u8 grid_lut30[32] = { // factor 30/32 ≈ 94% (subtle row)
-   0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,10,11,12,13,14,
-  15,16,17,17,18,19,20,21,22,23,24,25,26,27,28,29
-};
-static const u8 grid_lut28[32] = { // factor 28/32 = 87.5% (edge)
-   0, 0, 1, 2, 3, 3, 5, 6, 7, 7, 8, 9,10,10,12,13,
-  14,14,15,16,17,18,19,19,21,22,23,23,24,25,26,27
-};
-static const u8 grid_lut24[32] = { // factor 24/32 = 75% (corner)
-   0, 0, 1, 2, 3, 3, 4, 5, 6, 6, 7, 8, 9, 9,10,11,
-  12,12,13,14,15,15,16,17,18,18,19,20,21,21,22,23
-};
-
-// Darken an RGB555 pixel using a per-channel LUT. 3 table reads + 2 shifts + OR.
-// All three LUTs fit in ~6 cache lines and stay hot across an entire frame.
-#define GRID_DARKEN(px, lut) \
-  ((u32)(lut[((px) >> 10) & 0x1F] << 10) | \
-   (u32)(lut[((px) >>  5) & 0x1F] <<  5) | \
-   (u32)(lut[( px)        & 0x1F]       ) | 0x8000u)
-
-// Grid overlay — drawn as a GPU pass directly on the PSP framebuffer in screen space.
-//
-// Previous approach (pixel_double): CPU read screen_texture (VRAM, slow) and wrote a
-// darkened 480×320 buffer. GPU then bilinearly scaled this down to the display height,
-// blurring the alternating dark/normal rows into an almost uniform result → subtle lines
-// invisible, and significant CPU overhead reading VRAM.
-//
-// Current approach: after the main screen render, issue a second GU pass that draws
-// 1-px-tall horizontal strips (and optional vertical strips) at the GBA row/column
-// boundaries in PSP screen-space coordinates. A multiply-blend (GU_FIX src=0, dst=factor)
-// darkens only the covered pixels without any CPU reads of screen_texture. Lines are at
-// exact PSP framebuffer resolution regardless of display mode, and the GPU workload is
-// trivial (~159 sprites). Zero CPU VRAM reads.
+// Grid — the dark lines between the pixels of the GBA screen, see apply_grid_overlay_gu().
+// The levels are in main.h.
 
 // Current display rectangle — set once per mode-change in generate_display_list_2x_for_rect
 // so apply_grid_overlay_gu() knows where to draw screen-space lines.
@@ -135,12 +101,10 @@ static u32 cur_disp_dy = 0;
 static u32 cur_disp_dw = PSP_SCREEN_WIDTH;
 static u32 cur_disp_dh = PSP_SCREEN_HEIGHT;
 
-// Vertex buffers for grid-overlay sprites. Pre-allocated in BSS (not inside the display
-// list) to avoid overflowing the 512-word display_list buffer with vertex data.
-// Float positions (GU_VERTEX_32BITF) sidestep s16-struct padding concerns.
-typedef struct { float x, y, z; } GridVtxF;
-static ALIGN_PSPDATA GridVtxF grid_vtx_h[2 * GBA_SCREEN_HEIGHT];  // horizontal lines
-static ALIGN_PSPDATA GridVtxF grid_vtx_v[2 * GBA_SCREEN_WIDTH];   // vertical lines
+// A strip, one pixel wide, for each column and for each row of the PSP screen. As they do
+// not change with every frame, they are only calculated when the screen mode changes.
+typedef struct { u32 color; float x, y, z; } GridVertex;
+static ALIGN_PSPDATA GridVertex grid_vertices[2 * (1 + PSP_SCREEN_WIDTH + PSP_SCREEN_HEIGHT)];
 
 void *disp_frame;
 void *draw_frame;
@@ -183,6 +147,23 @@ u8 ALIGN_DATA obj_priority_list[160][5][128];
 u8 ALIGN_DATA obj_priority_count[160][5];
 u8 ALIGN_DATA obj_alpha_count[160];
 
+// Where an OBJ is over another one that comes before it and has less priority, the second
+// takes the priority of the first, even in the transparent pixels. These are the parts of
+// those OBJs that have to be drawn again, in the layer of the other one.
+
+#define MAX_RAISED_OBJ 16
+
+typedef struct
+{
+  u8 obj_num;
+  u8 raised_by;
+  u8 start;
+  u8 end;
+} RaisedObj;
+
+static RaisedObj ALIGN_DATA raised_obj_list[160][MAX_RAISED_OBJ];
+static u8 ALIGN_DATA raised_obj_count[160];
+
 
 u8 ALIGN_DATA layer_order[16];
 u32 layer_count;
@@ -190,9 +171,6 @@ u32 layer_count;
 // Cache for tile base calculations to avoid redundant computations
 u8* tile_base_cache[4] = {NULL, NULL, NULL, NULL};
 u16 tile_base_bg_control[4] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
-
-// Fast path tile rendering for common cases
-u32 fast_path_enabled = 0;  // DISABLED - may contribute to blending issues
 
 
 const u8 ALIGN_DATA active_layers[8] =
@@ -222,6 +200,10 @@ static void render_scanline_text_base_color32(u32 layer, u32 start, u32 end, voi
 static void render_scanline_text_transparent_color32(u32 layer, u32 start, u32 end, void *scanline);
 static void render_scanline_text_base_alpha(u32 layer, u32 start, u32 end, void *scanline);
 static void render_scanline_text_transparent_alpha(u32 layer, u32 start, u32 end, void *scanline);
+static void render_scanline_text_transparent_direct(u32 layer, u32 start, u32 end, void *scanline);
+static void render_scanline_text_transparent_direct_add(u32 layer, u32 start, u32 end, void *scanline);
+static void render_scanline_affine_transparent_direct(u32 layer, u32 start, u32 end, void *scanline);
+static void render_scanline_affine_transparent_direct_add(u32 layer, u32 start, u32 end, void *scanline);
 static void render_scanline_affine_base_normal(u32 layer, u32 start, u32 end, void *scanline);
 static void render_scanline_affine_transparent_normal(u32 layer, u32 start, u32 end, void *scanline);
 static void render_scanline_affine_base_color16(u32 layer, u32 start, u32 end, void *scanline);
@@ -342,6 +324,17 @@ static void order_layers(u8 layer_flags);
   }                                                                           \
 
 
+// The same in lines where only some OBJs have transparency. All of them are a single
+// layer, so one with transparency that is drawn over one without it is blended with the BG
+// below both. To keep that BG without blending the OBJs that have no transparency, for
+// these the target B bit of the BG is moved to the next one (no_blend is 1).
+#define tile_expand_transparent_partial_obj(index)                            \
+  dest = dest_ptr[index];                                                     \
+  dest = ((dest & 0x00000100) != 0) ? (dest & 0xFFFF0000) : (dest << 16);     \
+  dest_ptr[index] = (dest & 0xF3FFFFFF) | (((dest | (dest >> 1)) & 0x04000000) << no_blend) |\
+   current_pixel | pixel_combine;                                             \
+
+
 // For color effects that don't need to preserve the previous layer.
 // The color32 version should be used with 32bit wide dest_ptr so as to be
 // compatible with alpha combine on top of it.
@@ -357,6 +350,46 @@ static void order_layers(u8 layer_flags);
 
 #define tile_expand_transparent_color32(index)                                \
   tile_expand_base_color16(index)                                             \
+
+
+// Blend with the color that is already in the scanline. The intermediate values
+// are the same as in blend_saturate_pixel.
+
+#define tile_expand_transparent_direct(index)                                 \
+  pixel_bottom = dest_ptr[index];                                             \
+  pixel_bottom = (pixel_bottom | (pixel_bottom << 16)) & 0x03E07C1F;          \
+  pixel_top = (blend_palette[current_pixel] + (pixel_bottom * blend_b)) >> 4; \
+  if ((pixel_top & 0x04008020) != 0)                                          \
+  {                                                                           \
+    if ((pixel_top & 0x04000000) != 0)                                        \
+      pixel_top |= 0x03E00000;                                                \
+    if ((pixel_top & 0x00008000) != 0)                                        \
+      pixel_top |= 0x00007C00;                                                \
+    if ((pixel_top & 0x00000020) != 0)                                        \
+      pixel_top |= 0x0000001F;                                                \
+  }                                                                           \
+  pixel_top &= 0x03E07C1F;                                                    \
+  dest_ptr[index] = (pixel_top >> 16) | pixel_top;                            \
+
+
+// The same when the target B keeps all its brightness, as games do with lights and
+// flashes: blend_palette has the final amount to add, and nothing is multiplied.
+
+#define tile_expand_transparent_direct_add(index)                             \
+  pixel_bottom = dest_ptr[index];                                             \
+  pixel_bottom = (pixel_bottom | (pixel_bottom << 16)) & 0x03E07C1F;          \
+  pixel_top = blend_palette[current_pixel] + pixel_bottom;                    \
+  if ((pixel_top & 0x04008020) != 0)                                          \
+  {                                                                           \
+    if ((pixel_top & 0x04000000) != 0)                                        \
+      pixel_top |= 0x03E00000;                                                \
+    if ((pixel_top & 0x00008000) != 0)                                        \
+      pixel_top |= 0x00007C00;                                                \
+    if ((pixel_top & 0x00000020) != 0)                                        \
+      pixel_top |= 0x0000001F;                                                \
+    pixel_top &= 0x03E07C1F;                                                  \
+  }                                                                           \
+  dest_ptr[index] = (pixel_top >> 16) | pixel_top;                            \
 
 
 // Operations for isolation 8bpp pixels within 32bpp pixel blocks.
@@ -751,13 +784,80 @@ static void order_layers(u8 layer_flags);
   tile_4bpp_draw_##combine_op(0, shift,      28, alpha_op);                   \
 
 
+// Tiles without any transparent pixel are very common, and they do not need to check
+// every pixel. The color is taken directly from the palette of the tile: ins replaces
+// the bits of the address that select one of its 16 colors.
+
+#define tile_4bpp_is_opaque()                                                 \
+  (((current_pixels - 0x11111111) & ~current_pixels & 0x88888888) == 0)       \
+
+#define tile_4bpp_draw_opaque_pixel(index, shift)                             \
+  __asm__("ins %0, %1, 1, 4" : "+r" (color_ptr) : "r" (current_pixels >> shift)); \
+  dest_ptr[index] = *color_ptr;                                               \
+
+#define tile_4bpp_draw_opaque_noflip()                                        \
+  tile_4bpp_draw_opaque_pixel(0,  0);                                         \
+  tile_4bpp_draw_opaque_pixel(1,  4);                                         \
+  tile_4bpp_draw_opaque_pixel(2,  8);                                         \
+  tile_4bpp_draw_opaque_pixel(3, 12);                                         \
+  tile_4bpp_draw_opaque_pixel(4, 16);                                         \
+  tile_4bpp_draw_opaque_pixel(5, 20);                                         \
+  tile_4bpp_draw_opaque_pixel(6, 24);                                         \
+  tile_4bpp_draw_opaque_pixel(7, 28);                                         \
+
+#define tile_4bpp_draw_opaque_flip()                                          \
+  tile_4bpp_draw_opaque_pixel(7,  0);                                         \
+  tile_4bpp_draw_opaque_pixel(6,  4);                                         \
+  tile_4bpp_draw_opaque_pixel(5,  8);                                         \
+  tile_4bpp_draw_opaque_pixel(4, 12);                                         \
+  tile_4bpp_draw_opaque_pixel(3, 16);                                         \
+  tile_4bpp_draw_opaque_pixel(2, 20);                                         \
+  tile_4bpp_draw_opaque_pixel(1, 24);                                         \
+  tile_4bpp_draw_opaque_pixel(0, 28);                                         \
+
+#define tile_4bpp_draw_visible_normal(combine_op, flip_op)                    \
+  if (tile_4bpp_is_opaque())                                                  \
+  {                                                                           \
+    u16 *color_ptr = palette + current_palette;                               \
+    tile_4bpp_draw_opaque_##flip_op();                                        \
+  }                                                                           \
+  else                                                                        \
+  {                                                                           \
+    tile_4bpp_draw_eight_##flip_op(combine_op, normal);                       \
+  }                                                                           \
+
+#define tile_4bpp_draw_visible_alpha(combine_op, flip_op)                     \
+  tile_4bpp_draw_eight_##flip_op(combine_op, alpha)                           \
+
+#define tile_4bpp_draw_visible_color16(combine_op, flip_op)                   \
+  tile_4bpp_draw_eight_##flip_op(combine_op, color16)                         \
+
+#define tile_4bpp_draw_visible_color32(combine_op, flip_op)                   \
+  tile_4bpp_draw_eight_##flip_op(combine_op, color32)                         \
+
+#define tile_4bpp_draw_visible_direct(combine_op, flip_op)                    \
+  tile_4bpp_draw_eight_##flip_op(combine_op, direct)                          \
+
+#define tile_4bpp_draw_visible_direct_add(combine_op, flip_op)                \
+  tile_4bpp_draw_eight_##flip_op(combine_op, direct_add)                      \
+
+#define tile_4bpp_draw_visible_partial_obj(combine_op, flip_op)               \
+  tile_4bpp_draw_eight_##flip_op(combine_op, partial_obj)                     \
+
+#define tile_4bpp_draw_visible_alpha_obj(combine_op, flip_op)                 \
+  tile_4bpp_draw_eight_##flip_op(combine_op, alpha_obj)                       \
+
+#define tile_4bpp_draw_visible_partial_alpha(combine_op, flip_op)             \
+  tile_4bpp_draw_eight_##flip_op(combine_op, partial_alpha)                   \
+
+
 // Draws eight 4bpp pixels in base mode, checks if all are zero, if so draws
 // the appropriate background pixels.
 
 #define tile_4bpp_draw_eight_base(alpha_op, flip_op)                          \
   if (current_pixels != 0)                                                    \
   {                                                                           \
-    tile_4bpp_draw_eight_##flip_op(base, alpha_op);                           \
+    tile_4bpp_draw_visible_##alpha_op(base, flip_op);                         \
   }                                                                           \
   else                                                                        \
   {                                                                           \
@@ -771,7 +871,7 @@ static void order_layers(u8 layer_flags);
 #define tile_4bpp_draw_eight_transparent(alpha_op, flip_op)                   \
   if (current_pixels != 0)                                                    \
   {                                                                           \
-    tile_4bpp_draw_eight_##flip_op(transparent, alpha_op);                    \
+    tile_4bpp_draw_visible_##alpha_op(transparent, flip_op);                  \
   }                                                                           \
 
 
@@ -1108,7 +1208,7 @@ static void order_layers(u8 layer_flags);
 
 
 #define render_scanline_extra_variables_base_normal(bg_type)                  \
-  u16 *palette = palette_ram                                                  \
+  u16 *palette = screen_palette                                               \
 
 #define render_scanline_extra_variables_base_alpha(bg_type)                   \
   u32 bg_combine = color_combine_mask(5);                                     \
@@ -1141,6 +1241,88 @@ static void order_layers(u8 layer_flags);
 
 #define render_scanline_extra_variables_transparent_color32(bg_type)          \
   render_scanline_extra_variables_transparent_color()                         \
+
+// Colors of the BG palette, expanded and multiplied by the weight of the target A.
+// Only calculated again if the palette, the weight or the use changes. With is_add
+// they are also divided, ready to be added.
+
+static u32 ALIGN_DATA blend_palette[256];
+
+typedef u32 __attribute__((may_alias)) PixelPair;
+
+static u32 blend_palette_is_old = 1;
+
+// The palette with the color options, and without the bit that the screen does not use.
+// The game can not change its palette without drawing the pending lines before, so this
+// is only looked at once for each group of lines, and costs nothing for each pixel.
+
+static void update_screen_palette(void)
+{
+  static u32 ALIGN_DATA last_palette[256];
+  static u32 last_table_version = 0;
+  const PixelPair *source = (const PixelPair *)palette_ram;
+  PixelPair *dest = (PixelPair *)screen_palette;
+  const u32 is_new_table = (color_table_version != last_table_version);
+  u32 i;
+
+  if (is_color_table_used == 0)
+  {
+    for (i = 0; i < 256; i++)
+      dest[i] = source[i] & 0x7FFF7FFF;
+  }
+  else
+  {
+    for (i = 0; i < 256; i++)
+    {
+      const u32 colors = source[i];
+
+      if ((colors != last_palette[i]) || (is_new_table != 0))
+      {
+        dest[i] = (u32)color_table[colors & 0x7FFF] | ((u32)color_table[(colors >> 16) & 0x7FFF] << 16);
+        last_palette[i] = colors;
+      }
+    }
+
+    last_table_version = color_table_version;
+  }
+
+  palette_update = 0;
+  blend_palette_is_old = 1;
+}
+
+static void update_blend_palette(u32 blend_a, u32 is_add)
+{
+  static u32 last_blend_a = ~0u;
+  static u32 last_is_add = 0;
+  u32 i;
+
+  if ((blend_palette_is_old == 0) && (blend_a == last_blend_a) && (is_add == last_is_add))
+    return;
+
+  for (i = 0; i < 256; i++)
+  {
+    u32 color = screen_palette[i];
+    color = ((color | (color << 16)) & 0x03E07C1F) * blend_a;
+    blend_palette[i] = (is_add != 0) ? ((color >> 4) & 0x03E07C1F) : color;
+  }
+
+  blend_palette_is_old = 0;
+  last_blend_a = blend_a;
+  last_is_add = is_add;
+}
+
+#define render_scanline_extra_variables_transparent_direct(bg_type)           \
+  u32 pixel_top, pixel_bottom;                                                \
+  u32 blend_a = pIO_REG(REG_BLDALPHA) & 0x1F;                                 \
+  u32 blend_b = (pIO_REG(REG_BLDALPHA) >> 8) & 0x1F;                          \
+  blend_a = LIMIT_MAX(blend_a, 16);                                           \
+  blend_b = LIMIT_MAX(blend_b, 16);                                           \
+  update_blend_palette(blend_a, 0);                                           \
+
+#define render_scanline_extra_variables_transparent_direct_add(bg_type)       \
+  u32 pixel_top, pixel_bottom;                                                \
+  u32 blend_a = pIO_REG(REG_BLDALPHA) & 0x1F;                                 \
+  update_blend_palette(LIMIT_MAX(blend_a, 16), 1);                            \
 
 
 // Build text scanline rendering functions.
@@ -1218,10 +1400,12 @@ render_scanline_text_builder(base, color32);
 render_scanline_text_builder(transparent, color32);
 render_scanline_text_builder(base, alpha);
 render_scanline_text_builder(transparent, alpha);
+render_scanline_text_builder(transparent, direct);
+render_scanline_text_builder(transparent, direct_add);
 
 
 #define affine_render_bg_pixel_normal()                                       \
-  current_pixel = palette_ram[0]                                              \
+  current_pixel = screen_palette[0]                                           \
 
 #define affine_render_bg_pixel_alpha()                                        \
   current_pixel = bg_combine                                                  \
@@ -1267,16 +1451,107 @@ render_scanline_text_builder(transparent, alpha);
   tile_base += (pixel_y % 8) * 8;                                             \
   map_base += (pixel_y / 8) << map_pitch;                                     \
 
-#define affine_render_scale_pixel(combine_op, alpha_op)                       \
-  map_offset = (pixel_x / 8);                                                 \
-  if (map_offset != last_map_offset)                                          \
+// A row of eight transparent pixels has nothing to draw, except in base layers.
+
+#define affine_render_tile_visible_base()                                     \
+  1                                                                           \
+
+#define affine_render_tile_visible_transparent()                              \
+  ((((u32 *)tile_ptr)[0] | ((u32 *)tile_ptr)[1]) != 0)                        \
+
+// Number of pixels drawn until the source leaves the current tile (mask 0x7FF) or
+// the current row of the tile (mask 0xFF).
+
+static inline u32 affine_run(s32 source, s32 delta, s32 mask)
+{
+  s32 offset = source & mask;
+
+  if (delta > 0)
+    return (u32)(mask - offset + delta) / (u32)delta;
+
+  if (delta < 0)
+    return (u32)offset / (u32)(-delta) + 1;
+
+  return GBA_SCREEN_WIDTH;
+}
+
+// Without rotation the whole scanline stays in one row of tiles, so look up each
+// tile once and draw every pixel that comes from it. When moving forward, all the
+// tiles but the first one take tile_run_min pixels or one more.
+
+#define affine_render_scale_tile_setup()                                      \
+  tile_run = affine_run(source_x, dx, 0x7FF);                                 \
+  if ((dx > 0) && (dx <= 0x800))                                              \
   {                                                                           \
-    tile_ptr = tile_base + (map_base[map_offset] * 64);                       \
-    last_map_offset = map_offset;                                             \
+    tile_run_min = 0x800 / (u32)dx;                                           \
+    tile_run_step = tile_run_min * dx;                                        \
   }                                                                           \
-  current_pixel = tile_ptr[(pixel_x % 8)];                                    \
-  tile_8bpp_draw_##combine_op(0, none, 0, alpha_op);                          \
-  affine_render_next(combine_op);                                             \
+
+// Draw a pixel of the tile at twice its width.
+
+#define affine_render_double_pixel(index, combine_op, alpha_op)               \
+  double_pixel = tile_ptr[index];                                             \
+  current_pixel = double_pixel;                                               \
+  tile_8bpp_draw_##combine_op((index * 2), none, 0, alpha_op);                \
+  current_pixel = double_pixel;                                               \
+  tile_8bpp_draw_##combine_op((index * 2) + 1, none, 0, alpha_op);            \
+
+// Draw the next pixels, that come from the same row of the same tile.
+
+#define affine_render_run(combine_op, alpha_op)                               \
+  if (affine_render_tile_visible_##combine_op())                              \
+  {                                                                           \
+    /* A whole tile at its original size */                                   \
+    if ((dx == 0x100) && (run == 8))                                          \
+    {                                                                         \
+      current_pixels = ((u32 *)tile_ptr)[0];                                  \
+      tile_8bpp_draw_four_noflip(0, combine_op, alpha_op);                    \
+      current_pixels = ((u32 *)tile_ptr)[1];                                  \
+      tile_8bpp_draw_four_noflip(4, combine_op, alpha_op);                    \
+      source_x += 0x800;                                                      \
+      advance_dest_ptr_##combine_op(8);                                       \
+    }                                                                         \
+    else if ((dx == 0x80) && (run == 16))                                     \
+    {                                                                         \
+      u32 double_pixel;                                                       \
+      affine_render_double_pixel(0, combine_op, alpha_op);                    \
+      affine_render_double_pixel(1, combine_op, alpha_op);                    \
+      affine_render_double_pixel(2, combine_op, alpha_op);                    \
+      affine_render_double_pixel(3, combine_op, alpha_op);                    \
+      affine_render_double_pixel(4, combine_op, alpha_op);                    \
+      affine_render_double_pixel(5, combine_op, alpha_op);                    \
+      affine_render_double_pixel(6, combine_op, alpha_op);                    \
+      affine_render_double_pixel(7, combine_op, alpha_op);                    \
+      source_x += 0x800;                                                      \
+      advance_dest_ptr_##combine_op(16);                                      \
+    }                                                                         \
+    else do                                                                   \
+    {                                                                         \
+      current_pixel = tile_ptr[(source_x >> 8) & 0x07];                       \
+      tile_8bpp_draw_##combine_op(0, none, 0, alpha_op);                      \
+      affine_render_next(combine_op);                                         \
+    } while (--run != 0);                                                     \
+  }                                                                           \
+  else                                                                        \
+  {                                                                           \
+    source_x += run * dx;                                                     \
+    advance_dest_ptr_##combine_op(run);                                       \
+  }                                                                           \
+
+#define affine_render_next_tile_run()                                         \
+  if (tile_run_min != 0)                                                      \
+    tile_run = tile_run_min + (((source_x & 0x7FF) + tile_run_step) < 0x800); \
+  else                                                                        \
+    tile_run = affine_run(source_x, dx, 0x7FF);                               \
+
+#define affine_render_scale_tile(combine_op, alpha_op)                        \
+  tile_ptr = tile_base + (map_base[map_offset] * 64);                         \
+  run = tile_run;                                                             \
+  if (run > (end - i))                                                        \
+    run = end - i;                                                            \
+  i += run;                                                                   \
+  affine_render_run(combine_op, alpha_op);                                    \
+  affine_render_next_tile_run();                                              \
 
 #define affine_render_scale(combine_op, alpha_op)                             \
 {                                                                             \
@@ -1297,14 +1572,15 @@ render_scanline_text_builder(transparent, alpha);
       affine_render_next(combine_op);                                         \
     }                                                                         \
                                                                               \
-    for (; i < end; i++)                                                      \
+    affine_render_scale_tile_setup();                                         \
+    while (i < end)                                                           \
     {                                                                         \
-      pixel_x = source_x >> 8;                                                \
+      map_offset = (u32)(source_x >> 11);                                     \
                                                                               \
-      if ((u32)pixel_x >= (u32)width_height)                                  \
+      if (map_offset >= (width_height >> 3))                                  \
         break;                                                                \
                                                                               \
-      affine_render_scale_pixel(combine_op, alpha_op);                        \
+      affine_render_scale_tile(combine_op, alpha_op);                         \
     }                                                                         \
   }                                                                           \
   affine_render_bg_remainder_##combine_op(alpha_op);                          \
@@ -1317,10 +1593,12 @@ render_scanline_text_builder(transparent, alpha);
   if ((u32)pixel_y < (u32)width_height)                                       \
   {                                                                           \
     affine_render_scale_offset();                                             \
-    for (i = 0; i < end; i++)                                                 \
+    i = 0;                                                                    \
+    affine_render_scale_tile_setup();                                         \
+    while (i < end)                                                           \
     {                                                                         \
-      pixel_x = (source_x >> 8) & wrap_mask;                                  \
-      affine_render_scale_pixel(combine_op, alpha_op);                        \
+      map_offset = (u32)(source_x >> 11) & (wrap_mask >> 3);                  \
+      affine_render_scale_tile(combine_op, alpha_op);                         \
     }                                                                         \
   }                                                                           \
 }                                                                             \
@@ -1382,6 +1660,77 @@ render_scanline_text_builder(transparent, alpha);
 }                                                                             \
 
 
+// With a slight rotation, several pixels in a row still come from the same row of
+// the same tile. Draw them together, as when there is no rotation.
+
+#define affine_render_tilt_run(combine_op, alpha_op)                          \
+  map_offset = (pixel_x / 8) + ((pixel_y / 8) << map_pitch);                  \
+  tile_ptr = tile_base + (map_base[map_offset] * 64) + ((pixel_y % 8) * 8);   \
+  run = (tile_run < row_run) ? tile_run : row_run;                            \
+  if (run > (end - i))                                                        \
+    run = end - i;                                                            \
+  i += run;                                                                   \
+  tile_run -= run;                                                            \
+  row_run -= run;                                                             \
+  next_y = source_y + ((s32)run * dy);                                        \
+  affine_render_run(combine_op, alpha_op);                                    \
+  source_y = next_y;                                                          \
+  if (tile_run == 0)                                                          \
+  {                                                                           \
+    affine_render_next_tile_run();                                            \
+  }                                                                           \
+  if (row_run == 0)                                                           \
+    row_run = affine_run(source_y, dy, 0xFF);                                 \
+
+#define affine_render_tilt(combine_op, alpha_op)                              \
+{                                                                             \
+  affine_render_bg_pixel_##combine_op(alpha_op);                              \
+  for (i = 0; i < end; i++)                                                   \
+  {                                                                           \
+    pixel_x = source_x >> 8;                                                  \
+    pixel_y = source_y >> 8;                                                  \
+                                                                              \
+    if (((u32)pixel_x < (u32)width_height) && ((u32)pixel_y < (u32)width_height))\
+    {                                                                         \
+      break;                                                                  \
+    }                                                                         \
+    affine_render_bg_##combine_op(alpha_op);                                  \
+    affine_render_next(combine_op);                                           \
+  }                                                                           \
+                                                                              \
+  affine_render_scale_tile_setup();                                           \
+  row_run = affine_run(source_y, dy, 0xFF);                                   \
+  while (i < end)                                                             \
+  {                                                                           \
+    pixel_x = source_x >> 8;                                                  \
+    pixel_y = source_y >> 8;                                                  \
+                                                                              \
+    if (((u32)pixel_x >= (u32)width_height) || ((u32)pixel_y >= (u32)width_height))\
+    {                                                                         \
+      affine_render_bg_remainder_##combine_op(alpha_op);                      \
+      break;                                                                  \
+    }                                                                         \
+                                                                              \
+    affine_render_tilt_run(combine_op, alpha_op);                             \
+  }                                                                           \
+}                                                                             \
+
+#define affine_render_tilt_wrap(combine_op, alpha_op)                         \
+{                                                                             \
+  u32 wrap_mask = width_height - 1;                                           \
+  i = 0;                                                                      \
+  affine_render_scale_tile_setup();                                           \
+  row_run = affine_run(source_y, dy, 0xFF);                                   \
+  while (i < end)                                                             \
+  {                                                                           \
+    pixel_x = (source_x >> 8) & wrap_mask;                                    \
+    pixel_y = (source_y >> 8) & wrap_mask;                                    \
+                                                                              \
+    affine_render_tilt_run(combine_op, alpha_op);                             \
+  }                                                                           \
+}                                                                             \
+
+
 // Build affine background renderers.
 
 #define render_scanline_affine_builder(combine_op, alpha_op)                  \
@@ -1402,6 +1751,10 @@ static void render_scanline_affine_##combine_op##_##alpha_op(u32 layer, u32 star
   u8 *tile_base = vram + (((bg_control >> 2) & 0x03) * (1024 * 16));          \
   u8 *tile_ptr = NULL;                                                        \
   u32 map_offset, last_map_offset = (u32)-1;                                  \
+  u32 current_pixels;                                                         \
+  u32 run, row_run, tile_run, tile_run_min = 0;                               \
+  s32 next_y;                                                                 \
+  s32 tile_run_step = 0;                                                      \
   u32 i;                                                                      \
   render_scanline_dest_##alpha_op *dest_ptr = ((render_scanline_dest_##alpha_op *)scanline) + start; \
                                                                               \
@@ -1419,7 +1772,10 @@ static void render_scanline_affine_##combine_op##_##alpha_op(u32 layer, u32 star
       break;                                                                  \
                                                                               \
     case 0x01:                                                                \
-      affine_render_rotate(combine_op, alpha_op);                             \
+      if ((dy >= -0x40) && (dy <= 0x40))                                      \
+        affine_render_tilt(combine_op, alpha_op)                              \
+      else                                                                    \
+        affine_render_rotate(combine_op, alpha_op)                            \
       break;                                                                  \
                                                                               \
     case 0x02:                                                                \
@@ -1427,7 +1783,10 @@ static void render_scanline_affine_##combine_op##_##alpha_op(u32 layer, u32 star
       break;                                                                  \
                                                                               \
     case 0x03:                                                                \
-      affine_render_rotate_wrap(combine_op, alpha_op);                        \
+      if ((dy >= -0x40) && (dy <= 0x40))                                      \
+        affine_render_tilt_wrap(combine_op, alpha_op)                         \
+      else                                                                    \
+        affine_render_rotate_wrap(combine_op, alpha_op)                       \
       break;                                                                  \
   }                                                                           \
 }                                                                             \
@@ -1440,10 +1799,12 @@ render_scanline_affine_builder(base, color32);
 render_scanline_affine_builder(transparent, color32);
 render_scanline_affine_builder(base, alpha);
 render_scanline_affine_builder(transparent, alpha);
+render_scanline_affine_builder(transparent, direct);
+render_scanline_affine_builder(transparent, direct_add);
 
 
 #define bitmap_render_pixel_mode3(alpha_op)                                   \
-  *dest_ptr = current_pixel                                                   \
+  *dest_ptr = (is_color_table_used != 0) ? color_table[current_pixel & 0x7FFF] : current_pixel \
 
 #define bitmap_render_pixel_mode4(alpha_op)                                   \
   tile_expand_base_##alpha_op##_mode4(0)                                      \
@@ -1552,7 +1913,7 @@ render_scanline_affine_builder(transparent, alpha);
   u16 *src_ptr = (u16 *)vram                                                  \
 
 #define render_scanline_vram_setup_mode4()                                    \
-  u16 *palette = palette_ram;                                                 \
+  u16 *palette = screen_palette;                                              \
   u8 *src_ptr;                                                                \
   if ((pIO_REG(REG_DISPCNT) & 0x10) != 0)                                     \
   {                                                                           \
@@ -1625,7 +1986,26 @@ render_scanline_bitmap_builder(mode5, normal, 160, 128);
   render_scanline_##type##_base_color16,                                      \
   render_scanline_##type##_transparent_color16,                               \
   render_scanline_##type##_base_color32,                                      \
-  render_scanline_##type##_transparent_color32                                \
+  render_scanline_##type##_transparent_color32,                               \
+  render_scanline_##type##_transparent_direct,                                \
+  render_scanline_##type##_transparent_direct_add                             \
+}                                                                             \
+
+
+// The mosaic ones are not blended directly.
+
+#define tile_layer_render_functions_mosaic()                                  \
+{                                                                             \
+  render_scanline_mosaic_base_normal,                                         \
+  render_scanline_mosaic_transparent_normal,                                  \
+  render_scanline_mosaic_base_alpha,                                          \
+  render_scanline_mosaic_transparent_alpha,                                   \
+  render_scanline_mosaic_base_color16,                                        \
+  render_scanline_mosaic_transparent_color16,                                 \
+  render_scanline_mosaic_base_color32,                                        \
+  render_scanline_mosaic_transparent_color32,                                 \
+  NULL,                                                                       \
+  NULL                                                                        \
 }                                                                             \
 
 
@@ -1667,8 +2047,152 @@ BitmapLayerRenderStruct bitmap_mode_renderers[3] =
 };
 
 
+// Where the layers are kept, the backdrop has its target bits as any other of them.
+
+#define backdrop_normal   0
+#define backdrop_alpha    color_combine_mask(5)
+#define backdrop_color16  color_combine_mask(5)
+#define backdrop_color32  color_combine_mask(5)
+
+// Mosaic of the BGs. A layer with it is drawn alone, from the line where its block starts,
+// and the first pixel of each block is repeated. It needs another pass, but games only use
+// it for a moment.
+
+#define mosaic_empty_normal   0x8000
+#define mosaic_empty_alpha    0
+#define mosaic_empty_color16  0
+#define mosaic_empty_color32  0
+
+#define mosaic_draw_normal(pixel)                                             \
+  dest_ptr[i] = pixel                                                         \
+
+#define mosaic_draw_color16(pixel)                                            \
+  dest_ptr[i] = pixel                                                         \
+
+#define mosaic_draw_color32(pixel)                                            \
+  dest_ptr[i] = pixel                                                         \
+
+// The bits of the layer below are at the top
+#define mosaic_draw_alpha(pixel)                                              \
+  dest_ptr[i] = (dest_ptr[i] << 16) | (pixel & 0xFFFF)                        \
+
+#define mosaic_renderer_builder(type)                                         \
+static void render_scanline_mosaic_transparent_##type(u32 layer, u32 start, u32 end, void *scanline) \
+{                                                                             \
+  render_scanline_dest_##type ALIGN_DATA buffer[240];                         \
+  render_scanline_dest_##type *dest_ptr = (render_scanline_dest_##type *)scanline; \
+  const u32 dispcnt = pIO_REG(REG_DISPCNT);                                   \
+  const u32 size = (pIO_REG(REG_MOSAIC) & 0x0F) + 1;                          \
+  u32 pixel = 0;                                                              \
+  u32 first = start - (start % size);                                         \
+  u32 i;                                                                      \
+                                                                              \
+  if (start >= end)                                                           \
+    return;                                                                   \
+                                                                              \
+  for (i = first; i < end; i++)                                               \
+    buffer[i] = mosaic_empty_##type;                                          \
+                                                                              \
+  mosaic_move_to_block(layer, 1);                                             \
+  tile_mode_renderers[dispcnt & 0x07][layer].type##_render_transparent(layer, first, end, buffer); \
+  mosaic_move_to_block(layer, 0);                                             \
+                                                                              \
+  for (i = first; i < end; i++)                                               \
+  {                                                                           \
+    if (i == first)                                                           \
+    {                                                                         \
+      pixel = buffer[i];                                                      \
+      first += size;                                                          \
+    }                                                                         \
+                                                                              \
+    if ((i >= start) && (pixel != mosaic_empty_##type))                       \
+    {                                                                         \
+      mosaic_draw_##type(pixel);                                              \
+    }                                                                         \
+  }                                                                           \
+}                                                                             \
+                                                                              \
+static void render_scanline_mosaic_base_##type(u32 layer, u32 start, u32 end, void *scanline) \
+{                                                                             \
+  fill_line_##type(backdrop_##type, (render_scanline_dest_##type *)scanline, start, end); \
+  render_scanline_mosaic_transparent_##type(layer, start, end, scanline);     \
+}                                                                             \
+
+// Draw a layer as in the first line of the block, or go back to the current one.
+
+static void __attribute__((noinline)) mosaic_move_to_block(u32 layer, u32 is_start)
+{
+  static u16 vcount;
+  static s32 affine_x[2], affine_y[2];
+  const u32 i = layer & 1;
+
+  if (is_start != 0)
+  {
+    const u32 lines = pIO_REG(REG_VCOUNT) % (((pIO_REG(REG_MOSAIC) >> 4) & 0x0F) + 1);
+
+    vcount = pIO_REG(REG_VCOUNT);
+    pIO_REG(REG_VCOUNT) = vcount - lines;
+    affine_x[i] = affine_reference_x[i];
+    affine_y[i] = affine_reference_y[i];
+    affine_reference_x[i] -= *((s16 *)io_registers + (REG_BG2PB + (i << 3))) * (s32)lines;
+    affine_reference_y[i] -= *((s16 *)io_registers + (REG_BG2PD + (i << 3))) * (s32)lines;
+  }
+  else
+  {
+    pIO_REG(REG_VCOUNT) = vcount;
+    affine_reference_x[i] = affine_x[i];
+    affine_reference_y[i] = affine_y[i];
+  }
+}
+
+mosaic_renderer_builder(normal);
+mosaic_renderer_builder(alpha);
+mosaic_renderer_builder(color16);
+mosaic_renderer_builder(color32);
+
+static const TileLayerRenderStruct mosaic_renderers = tile_layer_render_functions_mosaic();
+static TileLayerRenderStruct mosaic_mode_renderers[4];
+
+static TileLayerRenderStruct * __attribute__((noinline)) get_mosaic_renderers(u32 mode)
+{
+  u32 is_used = 0;
+  u32 i;
+
+  for (i = 0; i < 4; i++)
+  {
+    if ((pIO_REG(REG_BG0CNT + i) & 0x40) != 0)
+    {
+      mosaic_mode_renderers[i] = mosaic_renderers;
+      is_used = 1;
+    }
+    else
+    {
+      mosaic_mode_renderers[i] = tile_mode_renderers[mode][i];
+    }
+  }
+
+  return (is_used != 0) ? mosaic_mode_renderers : tile_mode_renderers[mode];
+}
+
+static void __attribute__((noinline)) render_scanline_mosaic_bitmap(u32 start, u32 end, u16 *scanline, BitmapLayerRenderStruct *layer_renderers)
+{
+  u16 ALIGN_DATA buffer[240];
+  const u32 size = (pIO_REG(REG_MOSAIC) & 0x0F) + 1;
+  u32 i;
+
+  memcpy(buffer, scanline, sizeof(buffer));
+  mosaic_move_to_block(2, 1);
+  layer_renderers->normal_render(start - (start % size), end, buffer);
+  mosaic_move_to_block(2, 0);
+
+  for (i = start; i < end; i++)
+    scanline[i] = buffer[i - (i % size)];
+}
+
+
 #define render_scanline_layer_functions_tile()                                \
-  TileLayerRenderStruct *layer_renderers = tile_mode_renderers[dispcnt & 0x07] \
+  TileLayerRenderStruct *layer_renderers = ((pIO_REG(REG_MOSAIC) & 0xFF) != 0) ? \
+   get_mosaic_renderers(dispcnt & 0x07) : tile_mode_renderers[dispcnt & 0x07] \
 
 #define render_scanline_layer_functions_bitmap()                              \
   BitmapLayerRenderStruct *layer_renderers = bitmap_mode_renderers + ((dispcnt & 0x07) - 3) \
@@ -1707,17 +2231,17 @@ BitmapLayerRenderStruct bitmap_mode_renderers[3] =
 // Get the current row offset into an obj in 1D map space
 
 #define obj_tile_offset_1D(color_depth, flip_op)                              \
-  obj_tile_offset = obj_tile_number_1D_##color_depth +                        \
+  obj_tile_offset = ((obj_tile_number_1D_##color_depth +                      \
                     ((vertical_offset / 8) * (obj_width / 8) * tile_size_##color_depth) + \
-                    ((vertical_offset % 8) * tile_width_##color_depth) +      \
+                    ((vertical_offset % 8) * tile_width_##color_depth)) & 0x7FFF) + \
                     obj_tile_offset_##flip_op(color_depth)                    \
 
 // Get the current row offset into an obj in 2D map space
 
 #define obj_tile_offset_2D(color_depth, flip_op)                              \
-  obj_tile_offset = obj_tile_number_2D_##color_depth +                        \
+  obj_tile_offset = ((obj_tile_number_2D_##color_depth +                      \
                     ((vertical_offset / 8) * 1024) +                          \
-                    ((vertical_offset % 8) * tile_width_##color_depth) +      \
+                    ((vertical_offset % 8) * tile_width_##color_depth)) & 0x7FFF) + \
                     obj_tile_offset_##flip_op(color_depth)                    \
 
 
@@ -1819,7 +2343,8 @@ BitmapLayerRenderStruct bitmap_mode_renderers[3] =
 }                                                                             \
 
 #define obj_scale_offset_1D(color_depth)                                      \
-  tile_ptr = obj_tile_base +                                                  \
+  tile_ptr = obj_tile_base;                                                   \
+  obj_row_offset =                                                            \
              ((obj_tile_number_1D_##color_depth +                             \
                ((vertical_offset / 8) * (max_x / 8) * tile_size_##color_depth) + \
                ((vertical_offset % 8) * tile_width_##color_depth)) & 0x7FFF)  \
@@ -1827,7 +2352,8 @@ BitmapLayerRenderStruct bitmap_mode_renderers[3] =
 // Get the current row offset into an obj in 2D map space
 
 #define obj_scale_offset_2D(color_depth)                                      \
-  tile_ptr = obj_tile_base +                                                  \
+  tile_ptr = obj_tile_base;                                                   \
+  obj_row_offset =                                                            \
              ((obj_tile_number_2D_##color_depth +                             \
                ((vertical_offset / 8) * 1024) +                               \
                ((vertical_offset % 8) * tile_width_##color_depth)) & 0x7FFF)  \
@@ -1852,6 +2378,7 @@ BitmapLayerRenderStruct bitmap_mode_renderers[3] =
 #define obj_render_scale(combine_op, color_depth, alpha_op, map_space)        \
 {                                                                             \
   u32 vertical_offset;                                                        \
+  u32 obj_row_offset;                                                         \
   source_y += y_delta * dmy;                                                  \
   vertical_offset = (source_y >> 8);                                          \
   if ((u32)vertical_offset < (u32)max_y)                                      \
@@ -1877,7 +2404,8 @@ BitmapLayerRenderStruct bitmap_mode_renderers[3] =
       if ((u32)tile_x >= (u32)max_x)                                          \
         break;                                                                \
                                                                               \
-      tile_map_offset = (tile_x >> 3) * tile_size_##color_depth;              \
+      /* The tiles after the last one are the first ones */                   \
+      tile_map_offset = (obj_row_offset + ((tile_x >> 3) * tile_size_##color_depth)) & 0x7FFF; \
       obj_render_scale_pixel_##color_depth(combine_op, alpha_op);             \
                                                                               \
       source_x += dx;                                                         \
@@ -1912,7 +2440,8 @@ BitmapLayerRenderStruct bitmap_mode_renderers[3] =
 
 #define obj_render_rotate(combine_op, color_depth, alpha_op, map_space)       \
 {                                                                             \
-  tile_ptr = obj_tile_base + obj_tile_number_##map_space##_##color_depth;     \
+  const u32 obj_row_offset = obj_tile_number_##map_space##_##color_depth;     \
+  tile_ptr = obj_tile_base;                                                   \
   obj_rotate_offset_##map_space(color_depth);                                 \
                                                                               \
   source_x += (y_delta * dmx) - (middle_x * dx);                              \
@@ -1939,7 +2468,7 @@ BitmapLayerRenderStruct bitmap_mode_renderers[3] =
     if (((u32)tile_x >= (u32)max_x) || ((u32)tile_y >= (u32)max_y))           \
       break;                                                                  \
                                                                               \
-    tile_map_offset = ((tile_x >> 3) * tile_size_##color_depth) + ((tile_y >> 3) * obj_tile_pitch); \
+    tile_map_offset = (obj_row_offset + ((tile_x >> 3) * tile_size_##color_depth) + ((tile_y >> 3) * obj_tile_pitch)) & 0x7FFF; \
     obj_render_rotate_pixel_##color_depth(combine_op, alpha_op);              \
                                                                               \
     source_x += dx;                                                           \
@@ -2019,10 +2548,164 @@ BitmapLayerRenderStruct bitmap_mode_renderers[3] =
 }                                                                             \
 
 
+// Mosaic of the OBJs. Each one with it is drawn alone, from the line where its block starts,
+// and the first pixel of each block is repeated.
+
+static const u8 * __attribute__((noinline)) single_obj_list(u32 obj_num)
+{
+  static u8 list;
+
+  list = obj_num;
+  return &list;
+}
+
+// To draw only an OBJ, given by its number instead of a priority
+#define SINGLE_OBJ     0x100
+#define NO_MOSAIC_OBJ  0x200
+
+#define mosaic_obj_draw_normal()                                              \
+  dest_ptr[i] = screen_palette[pixel & 0x1FF]                                 \
+
+#define mosaic_obj_draw_color16()                                             \
+  dest_ptr[i] = (pixel & 0x1FF) | combine                                     \
+
+#define mosaic_obj_draw_color32()                                             \
+  mosaic_obj_draw_color16()                                                   \
+
+#define mosaic_obj_draw_alpha_obj()                                           \
+  mosaic_obj_dest_below();                                                    \
+  dest_ptr[i] = dest | (pixel & 0x1FF) | combine                              \
+
+#define mosaic_obj_draw_partial_alpha()                                       \
+  mosaic_obj_dest_below();                                                    \
+  dest = (dest & 0xF3FFFFFF) | ((dest | (dest >> 1)) & 0x04000000);           \
+  if ((pixel & 0x00000800) == 0)                                              \
+    dest = (dest & 0xF3FFFFFF) | ((dest & 0x04000000) << 1);                  \
+  dest_ptr[i] = dest | (pixel & 0xFFFF)                                       \
+
+#define mosaic_obj_dest_below()                                               \
+  u32 dest = dest_ptr[i];                                                     \
+  dest = ((dest & 0x00000100) != 0) ? (dest & 0xFFFF0000) : (dest << 16)      \
+
+#define mosaic_obj_builder(type)                                              \
+static void __attribute__((noinline)) render_scanline_obj_mosaic_##type(u32 obj_num, u32 start, u32 end, render_scanline_dest_##type *dest_ptr) \
+{                                                                             \
+  u32 ALIGN_DATA buffer[240];                                                 \
+  const u32 combine = color_combine_mask(4) | 0x100;                          \
+  const u32 size = ((pIO_REG(REG_MOSAIC) >> 8) & 0x0F) + 1;                   \
+  u32 pixel = 0;                                                              \
+  u32 next = draw_mosaic_obj(obj_num, start - (start % size), end, buffer);   \
+  u32 i;                                                                      \
+                                                                              \
+  for (i = next; i < end; i++)                                                \
+  {                                                                           \
+    if (i == next)                                                            \
+    {                                                                         \
+      pixel = buffer[i];                                                      \
+      next += size;                                                           \
+    }                                                                         \
+                                                                              \
+    if ((i >= start) && ((pixel & 0x0100) != 0))                              \
+    {                                                                         \
+      mosaic_obj_draw_##type();                                               \
+    }                                                                         \
+  }                                                                           \
+  (void)combine;                                                              \
+}                                                                             \
+
+static u32 __attribute__((noinline)) draw_mosaic_obj(u32 obj_num, u32 start, u32 end, u32 *buffer)
+{
+  const u32 vcount = pIO_REG(REG_VCOUNT);
+  const u32 obj_y = oam_ram[obj_num * 4] & 0xFF;
+  u32 line = vcount - (vcount % (((pIO_REG(REG_MOSAIC) >> 12) & 0x0F) + 1));
+  u32 i;
+
+  if ((obj_y < 160) && (line < obj_y))
+    line = obj_y;
+
+  for (i = start; i < end; i++)
+    buffer[i] = 0;
+
+  pIO_REG(REG_VCOUNT) = line;
+
+  if ((pIO_REG(REG_DISPCNT) & 0x40) != 0)
+    render_scanline_obj_partial_alpha_1D(obj_num | SINGLE_OBJ | NO_MOSAIC_OBJ, start, end, buffer);
+  else
+    render_scanline_obj_partial_alpha_2D(obj_num | SINGLE_OBJ | NO_MOSAIC_OBJ, start, end, buffer);
+
+  pIO_REG(REG_VCOUNT) = vcount;
+  return start;
+}
+
+mosaic_obj_builder(normal);
+mosaic_obj_builder(color16);
+mosaic_obj_builder(color32);
+mosaic_obj_builder(alpha_obj);
+mosaic_obj_builder(partial_alpha);
+
+// The window that some OBJs make has no mosaic
+#define render_scanline_obj_mosaic_copy_tile(obj_num, start, end, scanline)
+#define render_scanline_obj_mosaic_copy_bitmap(obj_num, start, end, scanline)
+
+// A layer where there are parts of other OBJs that have taken its priority. Each of them
+// goes just below the OBJ that raises it, and over the ones that come after that one.
+
+#define raised_obj_builder(type, map_space)                                   \
+static void __attribute__((noinline)) render_raised_obj_##type##_##map_space(u32 layer_priority, u32 start, u32 end, render_scanline_dest_##type *scanline) \
+{                                                                             \
+  const u32 vcount = pIO_REG(REG_VCOUNT);                                     \
+  const u32 obj_count = obj_priority_count[vcount][layer_priority];           \
+  const u8 *obj_list = obj_priority_list[vcount][layer_priority];             \
+  const RaisedObj *raised_end = raised_obj_list[vcount] + raised_obj_count[vcount]; \
+  const RaisedObj *raised;                                                    \
+  u32 i, priority;                                                            \
+                                                                              \
+  for (i = 0; i < obj_count; i++)                                             \
+  {                                                                           \
+    const u32 obj_num = obj_list[i];                                          \
+                                                                              \
+    /* The ones that had less priority are below the rest */                  \
+    for (priority = 3; priority > layer_priority; priority--)                 \
+    {                                                                         \
+      for (raised = raised_obj_list[vcount]; raised < raised_end; raised++)   \
+      {                                                                       \
+        const u32 first = (raised->start > start) ? raised->start : start;    \
+        const u32 last = (raised->end < end) ? raised->end : end;             \
+                                                                              \
+        if ((raised->raised_by == obj_num) && (first < last) &&               \
+            (((oam_ram[(raised->obj_num * 4) + 2] >> 10) & 0x03) == priority)) \
+          render_scanline_obj_##type##_##map_space(raised->obj_num | SINGLE_OBJ, first, last, scanline); \
+      }                                                                       \
+    }                                                                         \
+                                                                              \
+    render_scanline_obj_##type##_##map_space(obj_num | SINGLE_OBJ, start, end, scanline); \
+  }                                                                           \
+}                                                                             \
+
+raised_obj_builder(normal, 1D);
+raised_obj_builder(normal, 2D);
+raised_obj_builder(color16, 1D);
+raised_obj_builder(color16, 2D);
+raised_obj_builder(color32, 1D);
+raised_obj_builder(color32, 2D);
+raised_obj_builder(alpha_obj, 1D);
+raised_obj_builder(alpha_obj, 2D);
+raised_obj_builder(partial_alpha, 1D);
+raised_obj_builder(partial_alpha, 2D);
+
+#define render_raised_obj_copy_tile_1D(priority, start, end, scanline)
+#define render_raised_obj_copy_tile_2D(priority, start, end, scanline)
+#define render_raised_obj_copy_bitmap_1D(priority, start, end, scanline)
+#define render_raised_obj_copy_bitmap_2D(priority, start, end, scanline)
+
+#define mosaic_obj_mask_transparent  0x1000
+#define mosaic_obj_mask_copy         0
+
+
 // Build obj rendering functions
 
 #define render_scanline_obj_extra_variables_normal(bg_type)                   \
-  u16 *palette = palette_ram + 256                                            \
+  u16 *palette = screen_palette + 256                                         \
 
 #define render_scanline_obj_extra_variables_color()                           \
   u32 dest;                                                                   \
@@ -2035,7 +2718,11 @@ BitmapLayerRenderStruct bitmap_mode_renderers[3] =
   render_scanline_obj_extra_variables_color();                                \
   if ((pixel_combine & 0x00000200) == 0)                                      \
   {                                                                           \
-    render_scanline_obj_color32_##map_space(priority, start, end, scanline);  \
+    /* The ones with transparency are blended even if the rest are not */     \
+    if (obj_alpha_count[pIO_REG(REG_VCOUNT)] != 0)                            \
+      render_scanline_obj_partial_alpha_##map_space(priority, start, end, scanline);\
+    else                                                                      \
+      render_scanline_obj_color32_##map_space(priority, start, end, scanline);\
     return;                                                                   \
   }                                                                           \
 
@@ -2047,8 +2734,9 @@ BitmapLayerRenderStruct bitmap_mode_renderers[3] =
 
 #define render_scanline_obj_extra_variables_partial_alpha(map_space)          \
   render_scanline_obj_extra_variables_color();                                \
-  u16 bldcnt  = pIO_REG(REG_BLDCNT);                                          \
-  u32 base_pixel_combine = pixel_combine                                      \
+  u32 base_pixel_combine = pixel_combine;                                     \
+  /* With alpha blending they are target A as the layers that have it */      \
+  u32 transparent_combine = ((pIO_REG(REG_BLDCNT) & 0x00C0) == 0x0040) ? 0x00000200 : 0 \
 
 #define render_scanline_obj_extra_variables_copy(type)                        \
   u16 bldcnt  = pIO_REG(REG_BLDCNT);                                          \
@@ -2112,30 +2800,15 @@ BitmapLayerRenderStruct bitmap_mode_renderers[3] =
 
 #define render_scanline_obj_partial_alpha(combine_op, alpha_op, map_space)    \
 {                                                                             \
-  u32 obj_mode = ((obj_attribute_0 >> 10) & 0x03);                            \
-  if (obj_mode == 3) obj_mode = 0;                                            \
+  const u32 obj_mode = (obj_attribute_0 >> 10) & 0x03;                        \
+  const u32 no_blend = (obj_mode == 0) || (obj_mode == 3);                    \
                                                                               \
-  if (obj_mode != 0)                                                          \
-  {                                                                           \
-    if ((bldcnt & 0x0080) != 0)                                               \
-    {                                                                         \
-      if ((base_pixel_combine & 0x00000400) != 0)                             \
-        pixel_combine = 0x00000100;                                           \
-      else                                                                    \
-        pixel_combine = 0x00000300;                                           \
-    }                                                                         \
-    else                                                                      \
-    {                                                                         \
-      pixel_combine = 0x00000300;                                             \
-    }                                                                         \
-                                                                              \
-    render_scanline_obj_main(combine_op, alpha_obj, map_space);               \
-  }                                                                           \
-  else                                                                        \
-  {                                                                           \
+  if (no_blend != 0)                                                          \
     pixel_combine = base_pixel_combine;                                       \
-    render_scanline_obj_main(combine_op, color32, map_space);                 \
-  }                                                                           \
+  else                                                                        \
+    pixel_combine = base_pixel_combine | 0x00000800 | transparent_combine;    \
+                                                                              \
+  render_scanline_obj_main(combine_op, partial_obj, map_space);               \
 }                                                                             \
 
 #define render_scanline_obj_prologue_transparent(alpha_op)                    \
@@ -2148,13 +2821,13 @@ BitmapLayerRenderStruct bitmap_mode_renderers[3] =
   else                                                                        \
     copy_end = obj_x + obj_width;                                             \
                                                                               \
-  if (copy_start < start)                                                     \
+  if ((s32)copy_start < (s32)start)                                           \
     copy_start = start;                                                       \
                                                                               \
-  if (copy_end > end)                                                         \
+  if ((s32)copy_end > (s32)end)                                               \
     copy_end = end;                                                           \
                                                                               \
-  if ((copy_start < end) && (copy_end > start))                               \
+  if (((s32)copy_start < (s32)end) && ((s32)copy_end > (s32)start))           \
   {                                                                           \
     render_scanline_conditional_##type(copy_start, copy_end, copy_buffer, obj_enable, dispcnt, bldcnt, layer_renderers); \
     copy_ptr = copy_buffer + copy_start;                                      \
@@ -2196,8 +2869,29 @@ static void render_scanline_obj_##alpha_op##_##map_space(u32 priority, u32 start
   u8 *obj_tile_base = vram + 0x10000;                                         \
   u8 *tile_ptr;                                                               \
   u16 _vcount = pIO_REG(REG_VCOUNT);                                      \
-  u8 obj_count = obj_priority_count[_vcount][priority];                   \
-  u8 *obj_list = obj_priority_list[_vcount][priority];                    \
+  u32 obj_count;                                                              \
+  const u8 *obj_list;                                                         \
+  u32 mosaic_mask = 0;                                                        \
+                                                                              \
+  if (priority >= SINGLE_OBJ)                                                 \
+  {                                                                           \
+    obj_count = 1;                                                            \
+    obj_list = single_obj_list(priority & 0x7F);                              \
+  }                                                                           \
+  else                                                                        \
+  {                                                                           \
+    obj_count = obj_priority_count[_vcount][priority];                        \
+    obj_list = obj_priority_list[_vcount][priority];                          \
+                                                                              \
+    if ((raised_obj_count[_vcount] != 0) && (mosaic_obj_mask_##combine_op != 0)) \
+    {                                                                         \
+      render_raised_obj_##alpha_op##_##map_space(priority, start, end, scanline); \
+      return;                                                                 \
+    }                                                                         \
+  }                                                                           \
+                                                                              \
+  if (((pIO_REG(REG_MOSAIC) & 0xFF00) != 0) && ((priority & NO_MOSAIC_OBJ) == 0)) \
+    mosaic_mask = mosaic_obj_mask_##combine_op;                               \
                                                                               \
   for (obj_num = 0; obj_num < obj_count; obj_num++)                           \
   {                                                                           \
@@ -2206,6 +2900,12 @@ static void render_scanline_obj_##alpha_op##_##map_space(u32 priority, u32 start
     obj_attribute_1 = oam_ptr[1];                                             \
     obj_attribute_2 = oam_ptr[2];                                             \
                                                                               \
+    if ((obj_attribute_0 & mosaic_mask) != 0)                                 \
+    {                                                                         \
+      render_scanline_obj_mosaic_##alpha_op(obj_list[obj_num], start, end, scanline); \
+      continue;                                                               \
+    }                                                                         \
+                                                                              \
     obj_size = ((obj_attribute_0 >> 12) & 0x0C) | (obj_attribute_1 >> 14);    \
     if ((obj_size & 0x0C) == 0x0C) obj_size = 0x00;                           \
                                                                               \
@@ -2213,7 +2913,8 @@ static void render_scanline_obj_##alpha_op##_##map_space(u32 priority, u32 start
     obj_width = obj_width_table[obj_size];                                    \
                                                                               \
     /* PSP sprite culling optimization - skip sprites completely off-screen */ \
-    if (obj_x >= (s32)end || (obj_x + obj_width) <= (s32)start) \
+    i = ((obj_attribute_0 & 0x300) == 0x300) ? (obj_width * 2) : obj_width;   \
+    if ((obj_x >= (s32)end) || ((obj_x + (s32)i) <= (s32)start))              \
       continue;                                                               \
                                                                               \
     render_scanline_obj_prologue_##combine_op(alpha_op);                      \
@@ -2269,8 +2970,94 @@ u32 get_video_mode(void) {
 }
 
 
+typedef struct
+{
+  s16 x, x_end;
+  s16 y, y_end;
+  u16 priority;
+  u16 obj_num;
+  s16 raise_x, raise_x_end;     // what raises other OBJs, that can be less than the box
+  s16 raise_y, raise_y_end;
+} ObjBox;
+
+// The part of the box of an affine OBJ that is out of its image does not raise others. Only
+// done for the ones that are scaled. The ones that are rotated do not raise any.
+
+static void __attribute__((noinline)) limit_affine_box(ObjBox *box, u32 attribute_0, u32 attribute_1, u32 obj_size)
+{
+  const s16 *params = (s16 *)(oam_ram + (((attribute_1 >> 9) & 0x1F) * 16));
+  const s32 is_double = (attribute_0 >> 9) & 1;
+  const s32 half_width = obj_width_table[obj_size] >> 1;
+  const s32 half_height = obj_height_table[obj_size] >> 1;
+  s32 x = (s32)(attribute_1 << 23) >> 23;
+  s32 y = attribute_0 & 0xFF;
+  s32 scaled;
+
+  if ((params[7] != 0) || (params[11] != 0) || (params[3] == 0) || (params[15] == 0))
+  {
+    box->raise_x_end = box->raise_x;
+    return;
+  }
+
+  if (y > 160)
+    y -= 256;
+
+  x += half_width << is_double;
+  y += half_height << is_double;
+
+  scaled = (half_width << 8) / abs(params[3]);
+  if (box->raise_x < (x - scaled)) box->raise_x = x - scaled;
+  if (box->raise_x_end > (x + scaled)) box->raise_x_end = x + scaled;
+
+  scaled = (half_height << 8) / abs(params[15]);
+  if (box->raise_y < (y - scaled)) box->raise_y = y - scaled;
+  if (box->raise_y_end > (y + scaled)) box->raise_y_end = y + scaled;
+}
+
+// The boxes are of the OBJs that come after this one.
+
+static void __attribute__((noinline)) add_raised_obj(const ObjBox *obj, const ObjBox *box, const ObjBox *box_end)
+{
+  s32 row;
+
+  for ( ; box < box_end; box++)
+  {
+    s32 start, end, y, y_end;
+
+    if (box->priority >= obj->priority)
+      continue;
+
+    start = (box->raise_x > obj->x) ? box->raise_x : obj->x;
+    end = (box->raise_x_end < obj->x_end) ? box->raise_x_end : obj->x_end;
+
+    if (start >= end)
+      continue;
+
+    y = (box->raise_y > obj->y) ? box->raise_y : obj->y;
+    y_end = (box->raise_y_end < obj->y_end) ? box->raise_y_end : obj->y_end;
+
+    for (row = y; row < y_end; row++)
+    {
+      const u32 count = raised_obj_count[row];
+
+      if (count < MAX_RAISED_OBJ)
+      {
+        RaisedObj *raised = &raised_obj_list[row][count];
+
+        raised->obj_num = obj->obj_num;
+        raised->raised_by = box->obj_num;
+        raised->start = start;
+        raised->end = end;
+        raised_obj_count[row] = count + 1;
+      }
+    }
+  }
+}
+
 static void order_obj(u8 video_mode)
 {
+  ObjBox box[128];
+  ObjBox *box_end = box;
   s32 obj_num;
   s32 obj_x, obj_y, row;
   s32 obj_width, obj_height;
@@ -2283,6 +3070,7 @@ static void order_obj(u8 video_mode)
   // Use simple memset clearing - sprite optimization may affect blending
   memset(obj_priority_count, 0, sizeof(obj_priority_count));
   memset(obj_alpha_count, 0, 160);
+  memset(raised_obj_count, 0, sizeof(raised_obj_count));
 
   for (obj_num = 127; obj_num >= 0; obj_num--, oam_ptr -= 4)
   {
@@ -2337,6 +3125,29 @@ static void order_obj(u8 video_mode)
           if ((obj_y + obj_height) >= 160)
           {
             obj_height = 160 - obj_y;
+          }
+
+          if (obj_mode != 2)
+          {
+            box_end->x = (obj_x < 0) ? 0 : obj_x;
+            box_end->x_end = ((obj_x + obj_width) > 240) ? 240 : (obj_x + obj_width);
+            box_end->y = obj_y;
+            box_end->y_end = obj_y + obj_height;
+            box_end->priority = obj_priority;
+            box_end->obj_num = obj_num;
+
+            box_end->raise_x = box_end->x;
+            box_end->raise_x_end = box_end->x_end;
+            box_end->raise_y = box_end->y;
+            box_end->raise_y_end = box_end->y_end;
+
+            if ((obj_attribute_0 & 0x100) != 0)
+              limit_affine_box(box_end, obj_attribute_0, obj_attribute_1, obj_size);
+
+            if ((obj_priority != 0) && (box_end > box))
+              add_raised_obj(box_end, box, box_end);
+
+            box_end++;
           }
 
           if (obj_mode == 1)
@@ -2404,7 +3215,7 @@ static void order_layers(u8 layer_flags)
 
 
 #define fill_line_color_normal()                                              \
-  color = palette_ram[color]                                                  \
+  color = screen_palette[color]                                               \
 
 #define fill_line_color_alpha()                                               \
 
@@ -2413,7 +3224,7 @@ static void order_layers(u8 layer_flags)
 #define fill_line_color_color32()                                             \
 
 #define fill_line_builder(type)                                               \
-static void fill_line_##type(u16 color, render_scanline_dest_##type *dest_ptr, u32 start, u32 end) \
+static void __attribute__((noinline)) fill_line_##type(u16 color, render_scanline_dest_##type *dest_ptr, u32 start, u32 end) \
 {                                                                             \
   fill_line_color_##type();                                                   \
   fill_line(start, end);                                                      \
@@ -2425,22 +3236,10 @@ fill_line_builder(color16);
 fill_line_builder(color32);
 
 
-#define effect_window_blend(src, dest)                                        \
-
-#define effect_window_blend_saturate(src, dest)                               \
-
-// window inside && palette 0
-#define effect_window_brighten(src, dest)                                     \
-  if (((bldcnt & WINDOW_INSIDE) != 0) && ((src & 0x1FF) == 0)) dest = 0;      \
-
-#define effect_window_darken(src, dest)                                       \
-  effect_window_brighten(src, dest)                                           \
-
-
 // Alpha blend two pixels (pixel_top and pixel_bottom).
 
 #define blend_pixel()                                                         \
-  pixel_bottom = palette_ram[(pixel_pair >> 16) & 0x1FF];                     \
+  pixel_bottom = screen_palette[(pixel_pair >> 16) & 0x1FF];                  \
   pixel_bottom = (pixel_bottom | (pixel_bottom << 16)) & 0x03E07C1F;          \
   pixel_top = ((pixel_top * blend_a) + (pixel_bottom * blend_b)) >> 4;        \
 
@@ -2449,7 +3248,7 @@ fill_line_builder(color32);
 // The operation is optimized towards saturation not occuring.
 
 #define blend_saturate_pixel()                                                \
-  pixel_bottom = palette_ram[(pixel_pair >> 16) & 0x1FF];                     \
+  pixel_bottom = screen_palette[(pixel_pair >> 16) & 0x1FF];                  \
   pixel_bottom = (pixel_bottom | (pixel_bottom << 16)) & 0x03E07C1F;          \
   pixel_top = ((pixel_top * blend_a) + (pixel_bottom * blend_b)) >> 4;        \
   if ((pixel_top & 0x04008020) != 0)                                          \
@@ -2469,13 +3268,17 @@ fill_line_builder(color32);
   }                                                                           \
 
 #define brighten_pixel()                                                      \
-  pixel_top = upper + ((pixel_top * blend) >> 4)                              \
+  pixel_top = (upper + (pixel_top * blend)) >> 4                              \
 
 #define darken_pixel()                                                        \
   pixel_top = (pixel_top * blend) >> 4                                        \
 
 #define effect_condition_alpha                                                \
   ((pixel_pair & 0x04000200) == 0x04000200)                                   \
+
+// The OBJs with transparency are always blended, even if nothing else is
+#define effect_condition_alpha_obj                                            \
+  ((pixel_pair & 0x04000800) == 0x04000800)                                   \
 
 #define effect_condition_fade(pixel_source)                                   \
   ((pixel_source & 0x00000200) != 0)                                          \
@@ -2487,10 +3290,53 @@ fill_line_builder(color32);
   pixel_top = (pixel_top >> 16) | pixel_top;                                  \
 
 #define expand_pixel(expand_type, pixel_source)                               \
-  pixel_top = palette_ram[pixel_source & 0x1FF];                              \
-  effect_window_##expand_type(pixel_source, pixel_top);                       \
+  pixel_top = screen_palette[pixel_source & 0x1FF];                           \
   expand_pixel_no_dest(expand_type, pixel_source);                            \
   *screen_dest_ptr = pixel_top;                                               \
+
+// Most pixels of a scanline usually have no effect: look for groups of four that
+// only need their color.
+
+#define expand_pixels(expand_one)                                             \
+  i = 0;                                                                      \
+  while (i < end)                                                             \
+  {                                                                           \
+    u32 group = end - i;                                                      \
+    if (group >= 4)                                                           \
+    {                                                                         \
+      group = 4;                                                              \
+      if ((((screen_src_ptr[0] | screen_src_ptr[1] |                             \
+          screen_src_ptr[2] | screen_src_ptr[3]) & 0x00000A00) == 0))         \
+      {                                                                       \
+        screen_dest_ptr[0] = screen_palette[screen_src_ptr[0] & 0x1FF];       \
+        screen_dest_ptr[1] = screen_palette[screen_src_ptr[1] & 0x1FF];       \
+        screen_dest_ptr[2] = screen_palette[screen_src_ptr[2] & 0x1FF];       \
+        screen_dest_ptr[3] = screen_palette[screen_src_ptr[3] & 0x1FF];       \
+        screen_src_ptr += 4;                                                  \
+        screen_dest_ptr += 4;                                                 \
+        i += 4;                                                               \
+        continue;                                                             \
+      }                                                                       \
+    }                                                                         \
+    i += group;                                                               \
+    do                                                                        \
+    {                                                                         \
+      expand_one;                                                             \
+      screen_src_ptr++;                                                       \
+      screen_dest_ptr++;                                                      \
+    } while (--group != 0);                                                   \
+  }                                                                           \
+
+#define expand_loop_pixel(expand_type, effect_condition, pixel_source)        \
+  pixel_source = *screen_src_ptr;                                             \
+  if (effect_condition != 0)                                                  \
+  {                                                                           \
+    expand_pixel(expand_type, pixel_source);                                  \
+  }                                                                           \
+  else                                                                        \
+  {                                                                           \
+    *screen_dest_ptr = screen_palette[pixel_source & 0x1FF];                  \
+  }                                                                           \
 
 #define expand_loop(expand_type, effect_condition, pixel_source)              \
   screen_src_ptr += start;                                                    \
@@ -2498,23 +3344,23 @@ fill_line_builder(color32);
                                                                               \
   end -= start;                                                               \
                                                                               \
-  for (i = 0; i < end; i++)                                                   \
-  {                                                                           \
-    pixel_source = *screen_src_ptr;                                           \
-    if (effect_condition != 0)                                                \
-    {                                                                         \
-      expand_pixel(expand_type, pixel_source);                                \
-    }                                                                         \
-    else                                                                      \
-    {                                                                         \
-      *screen_dest_ptr = palette_ram[pixel_source & 0x1FF];                   \
-      effect_window_##expand_type(pixel_source, *screen_dest_ptr);            \
-    }                                                                         \
-                                                                              \
-    screen_src_ptr++;                                                         \
-    screen_dest_ptr++;                                                        \
-  }                                                                           \
+  expand_pixels(expand_loop_pixel(expand_type, effect_condition, pixel_source)); \
 
+
+#define expand_loop_partial_alpha_pixel(alpha_expand, expand_type)            \
+  pixel_pair = *screen_src_ptr;                                               \
+  if (effect_condition_alpha_obj != 0)                                        \
+  {                                                                           \
+    expand_pixel(alpha_expand, pixel_pair);                                   \
+  }                                                                           \
+  else if (effect_condition_fade(pixel_pair) != 0)                            \
+  {                                                                           \
+    expand_pixel(expand_type, pixel_pair);                                    \
+  }                                                                           \
+  else                                                                        \
+  {                                                                           \
+    *screen_dest_ptr = screen_palette[pixel_pair & 0x1FF];                    \
+  }                                                                           \
 
 #define expand_loop_partial_alpha(alpha_expand, expand_type)                  \
   screen_src_ptr += start;                                                    \
@@ -2522,28 +3368,7 @@ fill_line_builder(color32);
                                                                               \
   end -= start;                                                               \
                                                                               \
-  for (i = 0; i < end; i++)                                                   \
-  {                                                                           \
-    pixel_pair = *screen_src_ptr;                                             \
-    if (effect_condition_fade(pixel_pair) != 0)                               \
-    {                                                                         \
-      if (effect_condition_alpha != 0)                                        \
-      {                                                                       \
-        expand_pixel(alpha_expand, pixel_pair);                               \
-      }                                                                       \
-      else                                                                    \
-      {                                                                       \
-        expand_pixel(expand_type, pixel_pair);                                \
-      }                                                                       \
-    }                                                                         \
-    else                                                                      \
-    {                                                                         \
-      *screen_dest_ptr = palette_ram[pixel_pair & 0x1FF];                     \
-    }                                                                         \
-                                                                              \
-    screen_src_ptr++;                                                         \
-    screen_dest_ptr++;                                                        \
-  }                                                                           \
+  expand_pixels(expand_loop_partial_alpha_pixel(alpha_expand, expand_type));  \
 
 
 #define expand_partial_alpha(expand_type)                                     \
@@ -2586,6 +3411,22 @@ static void expand_blend(u32 *screen_src_ptr, u16 *screen_dest_ptr, u32 start, u
   }
 }
 
+// The same, but only for the OBJs with transparency.
+
+static void __attribute__((noinline)) expand_blend_obj(u32 *screen_src_ptr, u16 *screen_dest_ptr, u32 start, u32 end)
+{
+  u32 pixel_pair;
+  u32 pixel_top, pixel_bottom;
+  u16 bldalpha = pIO_REG(REG_BLDALPHA);
+  s32 blend_a = bldalpha & 0x1F;
+  s32 blend_b = (bldalpha >> 8) & 0x1F;
+  u32 i;
+
+  blend_a = LIMIT_MAX(blend_a, 16);
+  blend_b = LIMIT_MAX(blend_b, 16);
+  expand_loop(blend_saturate, effect_condition_alpha_obj, pixel_pair);
+}
+
 // Blend scanline with white.
 
 static void expand_darken(u16 *screen_src_ptr, u16 *screen_dest_ptr, u32 start, u32 end, u16 bldcnt)
@@ -2611,7 +3452,7 @@ static void expand_brighten(u16 *screen_src_ptr, u16 *screen_dest_ptr, u32 start
 
   blend = LIMIT_MAX(blend, 16);
 
-  upper = ((0x03E07C1F * blend) >> 4) & 0x03E07C1F;
+  upper = 0x03E07C1F * blend;
   blend = 16 - blend;
 
   expand_loop(brighten, effect_condition_fade(pixel_top), pixel_top);
@@ -2652,7 +3493,7 @@ static void expand_brighten_partial_alpha(u32 *screen_src_ptr, u16 *screen_dest_
 
   blend = LIMIT_MAX(blend, 16);
 
-  upper = ((0x03E07C1F * blend) >> 4) & 0x03E07C1F;
+  upper = 0x03E07C1F * blend;
   blend = 16 - blend;
 
   blend_a = LIMIT_MAX(blend_a, 16);
@@ -2681,7 +3522,7 @@ static void expand_brighten_partial_alpha(u32 *screen_src_ptr, u16 *screen_dest_
 // palette.
 
 #define fill_line_bg(type, dest, _start, _end)                                \
-  fill_line_##type(0, dest, _start, _end)                                     \
+  fill_line_##type(backdrop_##type, dest, _start, _end)                       \
 
 
 // Render all layers as they appear in the layer order.
@@ -2715,6 +3556,178 @@ static void expand_brighten_partial_alpha(u32 *screen_src_ptr, u16 *screen_dest_
     }                                                                         \
   }                                                                           \
 }                                                                             \
+
+// The lowest layer can be target A too, over a black backdrop: it is just darker where
+// nothing is drawn over it. As that is only known at the end, its pixels are marked with
+// the bit that colors do not use, and darkened when the rest of the layers are drawn.
+
+static void __attribute__((noinline)) mark_lowest_layer(u16 *scanline, u32 start, u32 end)
+{
+  for ( ; ((start & 1) != 0) && (start < end); start++)
+    scanline[start] |= 0x8000;
+
+  for ( ; (start + 1) < end; start += 2)
+    *(PixelPair *)(scanline + start) |= 0x80008000;
+
+  if (start < end)
+    scanline[start] |= 0x8000;
+}
+
+static inline u32 darken_pixels(u32 pixels, u32 marked, u32 blend_a)
+{
+  // Two pixels at once, with three of their six colors in each multiplication
+  u32 dark = (((pixels & 0x03E07C1F) * blend_a) >> 4) & 0x03E07C1F;
+  dark |= (((((pixels >> 5) & 0x03E0F81F) * blend_a) >> 4) & 0x03E0F81F) << 5;
+
+  if (marked == 0x80008000)
+    return dark;
+
+  marked = (marked - (marked >> 15)) | marked;
+  return (dark & marked) | (pixels & ~marked);
+}
+
+static void __attribute__((noinline)) darken_lowest_layer(u16 *scanline, u32 start, u32 end, u32 blend_a)
+{
+  PixelPair *pair, *pair_end;
+  u32 pixels, marked;
+
+  if (((start & 1) != 0) && (start < end))
+  {
+    pixels = scanline[start];
+    scanline[start] = darken_pixels(pixels, pixels & 0x8000, blend_a);
+    start++;
+  }
+
+  if (((end & 1) != 0) && (start < end))
+  {
+    end--;
+    pixels = scanline[end];
+    scanline[end] = darken_pixels(pixels, pixels & 0x8000, blend_a);
+  }
+
+  pair_end = (PixelPair *)(scanline + end);
+
+  for (pair = (PixelPair *)(scanline + start); pair < pair_end; pair++)
+  {
+    pixels = *pair;
+    marked = pixels & 0x80008000;
+
+    if (marked != 0)
+      *pair = darken_pixels(pixels, marked, blend_a);
+  }
+}
+
+// Alpha blend a scanline without keeping what is below each pixel: draw the final
+// colors, and blend the target A over them. This is only right if there is just one
+// BG as target A (or another one as the lowest layer), no OBJ involved, and all that is
+// below it is target B. Otherwise draw nothing and return 0.
+
+static u32 render_layers_direct_blend(u16 *scanline, u32 start, u32 end, u32 enable_flags, u16 dispcnt, u16 bldcnt, TileLayerRenderStruct *layer_renderers)
+{
+  s32 blend_pos = -1;
+  u32 below_is_b = bldcnt & 0x2000;
+  u32 is_empty = 1;
+  // The lowest layer only has the backdrop below it. If that is not target B, or adds
+  // nothing because it is black, the layer keeps its colors even if it is target A.
+  u32 blend_a = pIO_REG(REG_BLDALPHA) & 0x1F;
+  u32 is_black = ((screen_palette[0] & 0x7FFF) == 0);
+  u32 is_lowest = 1;
+  u32 is_dark_possible = 0;
+  u32 lowest_is_dark = 0;
+  u32 layer_order_pos;
+  u8 current_layer;
+
+  if (layer_renderers == mosaic_mode_renderers)
+    return 0;
+
+  for (layer_order_pos = 0; layer_order_pos < layer_count; layer_order_pos++)
+  {
+    current_layer = layer_order[layer_order_pos];
+    u32 layer_bit = ((current_layer & 0x04) != 0) ? 0x10 : (1 << current_layer);
+
+    if ((enable_flags & layer_bit) == 0)
+      continue;
+
+    if (((bldcnt & layer_bit) != 0) && ((is_lowest == 0) || (layer_bit == 0x10) ||
+        ((below_is_b != 0) && ((is_black == 0) || (blend_a < 16)))))
+    {
+      if ((layer_bit == 0x10) || (below_is_b == 0))
+        return 0;
+
+      if (blend_pos >= 0)
+      {
+        // Two of them, only if the first one is the lowest layer
+        if ((lowest_is_dark != 0) || (is_dark_possible == 0))
+          return 0;
+
+        update_blend_palette(blend_a, (pIO_REG(REG_BLDALPHA) & 0x1F00) >= 0x1000);
+
+        lowest_is_dark = 1;
+      }
+
+      blend_pos = layer_order_pos;
+      is_dark_possible = is_lowest & is_black;
+
+      if ((bldcnt & (layer_bit << 8)) == 0)
+        below_is_b = 0;
+    }
+    else if ((bldcnt & (layer_bit << 8)) == 0)
+    {
+      below_is_b = 0;
+    }
+
+    is_lowest = 0;
+  }
+
+  for (layer_order_pos = 0; layer_order_pos < layer_count; layer_order_pos++)
+  {
+    current_layer = layer_order[layer_order_pos];
+    u32 is_obj = current_layer & 0x04;
+
+    if ((enable_flags & ((is_obj != 0) ? 0x10 : (1 << current_layer))) == 0)
+      continue;
+
+    if ((is_empty != 0) && ((is_obj != 0) || ((s32)layer_order_pos == blend_pos)))
+    {
+      fill_line_bg(normal, scanline, start, end);
+      is_empty = 0;
+    }
+
+    if (is_obj != 0)
+    {
+      render_obj_layer(normal, scanline, start, end);
+    }
+    else if ((s32)layer_order_pos == blend_pos)
+    {
+      if ((pIO_REG(REG_BLDALPHA) & 0x1F00) >= 0x1000)
+        layer_renderers[current_layer].direct_add_render_transparent(current_layer, start, end, scanline);
+      else
+        layer_renderers[current_layer].direct_render_transparent(current_layer, start, end, scanline);
+    }
+    else if (is_empty != 0)
+    {
+      layer_renderers[current_layer].normal_render_base(current_layer, start, end, scanline);
+      is_empty = 0;
+
+      if (lowest_is_dark != 0)
+        mark_lowest_layer(scanline, start, end);
+    }
+    else
+    {
+      layer_renderers[current_layer].normal_render_transparent(current_layer, start, end, scanline);
+    }
+  }
+
+  if (is_empty != 0)
+  {
+    fill_line_bg(normal, scanline, start, end);
+  }
+
+  if (lowest_is_dark != 0)
+    darken_lowest_layer(scanline, start, end, blend_a);
+
+  return 1;
+}
 
 #define render_condition_alpha                                                \
   (((pIO_REG(REG_BLDALPHA) & 0x1F1F) != 0x001F) &&                            \
@@ -2772,7 +3785,7 @@ static void expand_brighten_partial_alpha(u32 *screen_src_ptr, u16 *screen_dest_
       }                                                                       \
                                                                               \
       renderer(color32, partial_alpha, screen_buffer);                        \
-      expand_blend(screen_buffer, scanline, _start, _end, bldcnt);            \
+      expand_blend_obj(screen_buffer, scanline, _start, _end);                \
     }                                                                         \
     else                                                                      \
     {                                                                         \
@@ -2784,6 +3797,8 @@ static void expand_brighten_partial_alpha(u32 *screen_src_ptr, u16 *screen_dest_
         {                                                                     \
           if (alpha_condition != 0)                                           \
           {                                                                   \
+            if (render_layers_direct_blend(scanline, _start, _end, enable_flags, dispcnt, bldcnt, layer_renderers) != 0) \
+              return;                                                         \
             u32 ALIGN_DATA screen_buffer[240];                                \
             renderer(alpha, alpha_obj, screen_buffer);                        \
             expand_blend(screen_buffer, scanline, _start, _end, bldcnt);      \
@@ -2823,10 +3838,9 @@ static void expand_brighten_partial_alpha(u32 *screen_src_ptr, u16 *screen_dest_
   }                                                                           \
   else                                                                        \
   {                                                                           \
-    u32 pixel_top = palette_ram[0];                                           \
-    if ((bldcnt & WINDOW_INSIDE) != 0) pixel_top = 0;                         \
+    u32 pixel_top = screen_palette[0];                                        \
                                                                               \
-    switch ((bldcnt >> 6) & 0x03)                                             \
+    switch (((enable_flags & 0x20) != 0) ? ((bldcnt >> 6) & 0x03) : 0)        \
     {                                                                         \
       /* Fade to white */                                                     \
       case 0x02:                                                              \
@@ -2837,7 +3851,7 @@ static void expand_brighten_partial_alpha(u32 *screen_src_ptr, u16 *screen_dest_
           u32 upper;                                                          \
                                                                               \
           blend = LIMIT_MAX(blend, 16);                                       \
-          upper = ((0x03E07C1F * blend) >> 4) & 0x03E07C1F;                   \
+          upper = 0x03E07C1F * blend;                                         \
           blend = 16 - blend;                                                 \
                                                                               \
           expand_pixel_no_dest(brighten, pixel_top);                          \
@@ -2870,6 +3884,7 @@ static void render_scanline_tile(u16 *scanline, u16 dispcnt)
   u8 current_layer;
   u32 layer_order_pos;
   u16 bldcnt = pIO_REG(REG_BLDCNT);
+  const u8 enable_flags = 0x3F;
   render_scanline_layer_functions_tile();
 
   // Disabled layer caching for now - was causing glitches
@@ -2880,25 +3895,10 @@ static void render_scanline_tile(u16 *scanline, u16 dispcnt)
 
 static void render_scanline_bitmap(u16 *scanline, u16 dispcnt)
 {
-//  u16 bldcnt = pIO_REG(REG_BLDCNT);
   render_scanline_layer_functions_bitmap();
-  u8 current_layer;
-  u32 layer_order_pos;
 
-  fill_line_bg(normal, scanline, 0, 240);
-
-  for (layer_order_pos = 0; layer_order_pos < layer_count; layer_order_pos++)
-  {
-    current_layer = layer_order[layer_order_pos];
-    if ((current_layer & 0x04) != 0)
-    {
-      render_obj_layer(normal, scanline, 0, 240);
-    }
-    else
-    {
-      layer_renderers->normal_render(0, 240, scanline);
-    }
-  }
+  // Without windows every layer and the color effects are enabled.
+  render_scanline_conditional_bitmap(0, 240, scanline, 0x3F, dispcnt, pIO_REG(REG_BLDCNT), layer_renderers);
 }
 
 // Render layers from start to end based on if they're allowed in the
@@ -3003,15 +4003,206 @@ static void render_scanline_conditional_tile(u32 start, u32 end, u16 *scanline, 
 }
 
 
+// Fade a segment of a bitmap scanline, which already holds final colors.
+
+static void fade_scanline_bitmap(u16 *scanline, u32 start, u32 end, u16 bldcnt)
+{
+  s32 blend = pIO_REG(REG_BLDY) & 0x1F;
+  u32 upper = 0;
+  u32 pixel_top;
+  u32 i;
+
+  blend = LIMIT_MAX(blend, 16);
+
+  if ((bldcnt & 0x0040) == 0)
+    upper = 0x03E07C1F * blend;
+
+  blend = 16 - blend;
+
+  for (i = start; i < end; i++)
+  {
+    pixel_top = scanline[i];
+    expand_pixel_no_dest(brighten, pixel_top);
+    scanline[i] = pixel_top;
+  }
+}
+
 // Render the BG and OBJ in a bitmap scanline from start to end ONLY if
-// enable_flag allows that layer/OBJ. Also conditionally render color effects.
+// enable_flag allows that layer/OBJ. Also render the fade effects.
+//
+// The bitmap renderers write final colors, so there is no record of which layer
+// a pixel came from. The fade is applied once, right after drawing the topmost
+// layer it targets: layers above it stay untouched, layers below it are faded too.
+// The lines with alpha blending are drawn in another way.
+
+static inline u32 blend_colors(u32 top, u32 bottom, u32 blend_a, u32 blend_b)
+{
+  u32 color;
+
+  top = (top | (top << 16)) & 0x03E07C1F;
+  bottom = (bottom | (bottom << 16)) & 0x03E07C1F;
+  color = ((top * blend_a) + (bottom * blend_b)) >> 4;
+
+  if ((color & 0x04008020) != 0)
+  {
+    if ((color & 0x04000000) != 0) color |= 0x03E00000;
+    if ((color & 0x00008000) != 0) color |= 0x00007C00;
+    if ((color & 0x00000020) != 0) color |= 0x0000001F;
+  }
+
+  color &= 0x03E07C1F;
+  return (color | (color >> 16)) & 0x7FFF;
+}
+
+// Alpha blending in the bitmap modes, where there is only one BG. The OBJs are drawn apart,
+// with their target bits, and then put over what is already in the scanline.
+
+#define BITMAP_BACKDROP 0x8000
+
+static void __attribute__((noinline)) blend_scanline_bitmap(u32 start, u32 end, u16 *scanline, u32 enable_flags, u16 dispcnt, u16 bldcnt, BitmapLayerRenderStruct *layer_renderers)
+{
+  u32 ALIGN_DATA obj_buffer[240];
+  const u32 effect = ((enable_flags & 0x20) != 0) ? ((bldcnt >> 6) & 0x03) : 0;
+  const u32 backdrop = screen_palette[0] & 0x7FFF;
+  // The 8bpp mode leaves the backdrop where the color is 0. The other ones have no such color
+  const u32 backdrop_mark = ((dispcnt & 0x07) == 4) ? BITMAP_BACKDROP : 0;
+  const u32 is_bg_b = bldcnt & 0x0400;
+  const u32 is_backdrop_b = bldcnt & 0x2000;
+  u32 blend_a = pIO_REG(REG_BLDALPHA) & 0x1F;
+  u32 blend_b = (pIO_REG(REG_BLDALPHA) >> 8) & 0x1F;
+  u32 blend = pIO_REG(REG_BLDY) & 0x1F;
+  u32 fade_color = (effect == 2) ? 0x7FFF : 0;
+  u32 layer_order_pos = 0;
+  u32 is_bg_drawn = 0;
+  u32 color = backdrop;
+  u32 i;
+  u8 current_layer;
+
+  blend_a = LIMIT_MAX(blend_a, 16);
+  blend_b = LIMIT_MAX(blend_b, 16);
+  blend = LIMIT_MAX(blend, 16);
+
+  if ((effect >= 2) && ((bldcnt & 0x0020) != 0))
+    color = blend_colors(color, fade_color, 16 - blend, blend);
+
+  for (i = start; i < end; i++)
+    scanline[i] = color | backdrop_mark;
+
+  while (layer_order_pos < layer_count)
+  {
+    if ((layer_order[layer_order_pos] & 0x04) == 0)
+    {
+      layer_order_pos++;
+
+      if ((enable_flags & 0x04) == 0)
+        continue;
+
+      if (((pIO_REG(REG_BG2CNT) & 0x40) != 0) && ((pIO_REG(REG_MOSAIC) & 0xFF) != 0))
+        render_scanline_mosaic_bitmap(start, end, scanline, layer_renderers);
+      else
+        layer_renderers->normal_render(start, end, scanline);
+
+      is_bg_drawn = 1;
+
+      if (((bldcnt & 0x04) != 0) && ((effect >= 2) || ((effect == 1) && (is_backdrop_b != 0))))
+      {
+        for (i = start; i < end; i++)
+        {
+          if ((scanline[i] & backdrop_mark) != 0)
+            continue;
+
+          if (effect == 1)
+            scanline[i] = blend_colors(scanline[i], backdrop, blend_a, blend_b);
+          else
+            scanline[i] = blend_colors(scanline[i], fade_color, 16 - blend, blend);
+        }
+      }
+
+      continue;
+    }
+
+    // All the OBJs up to the BG. The bit of the target B is set, to know after it which of
+    // them have transparency.
+    for (i = start; i < end; i++)
+      obj_buffer[i] = 0x00000400;
+
+    for ( ; (layer_order_pos < layer_count) && ((layer_order[layer_order_pos] & 0x04) != 0); layer_order_pos++)
+    {
+      current_layer = layer_order[layer_order_pos];
+
+      if ((enable_flags & 0x10) != 0)
+      {
+        render_obj_layer(partial_alpha, obj_buffer, start, end);
+      }
+    }
+
+    for (i = start; i < end; i++)
+    {
+      const u32 pixel = obj_buffer[i];
+      const u32 below = scanline[i];
+      u32 is_b;
+
+      if ((pixel & 0x0100) == 0)
+        continue;
+
+      color = screen_palette[pixel & 0x1FF];
+      is_b = ((is_bg_drawn == 0) || ((below & backdrop_mark) != 0)) ? is_backdrop_b : is_bg_b;
+
+      if ((is_b != 0) && (((pixel & 0x04000000) != 0) || ((effect == 1) && ((pixel & 0x0200) != 0))))
+        color = blend_colors(color, below, blend_a, blend_b);
+      else if ((effect >= 2) && ((pixel & 0x0200) != 0))
+        color = blend_colors(color, fade_color, 16 - blend, blend);
+
+      scanline[i] = color;
+    }
+  }
+
+  if (backdrop_mark != 0)
+  {
+    for (i = start; i < end; i++)
+      scanline[i] &= 0x7FFF;
+  }
+}
 
 static void render_scanline_conditional_bitmap(u32 start, u32 end, u16 *scanline, u8 enable_flags, u16 dispcnt, u16 bldcnt, BitmapLayerRenderStruct *layer_renderers)
 {
   u8 current_layer;
   u32 layer_order_pos;
+  s32 fade_pos = -1;
+  u32 fade = ((enable_flags & 0x20) != 0) && ((bldcnt & 0x0080) != 0) && render_condition_fade;
+
+  // It is also the only one that can fade the BG without its backdrop
+  if ((((enable_flags & 0x10) != 0) && (obj_alpha_count[pIO_REG(REG_VCOUNT)] != 0)) ||
+      ((fade != 0) && ((bldcnt & 0x0024) == 0x0004)) ||
+      (((enable_flags & 0x20) != 0) && ((bldcnt & 0x00C0) == 0x0040) && render_condition_alpha))
+  {
+    blend_scanline_bitmap(start, end, scanline, enable_flags, dispcnt, bldcnt, layer_renderers);
+    return;
+  }
+
+  if (fade != 0)
+  {
+    if (((bldcnt & 0x04) != 0) && ((enable_flags & 0x04) != 0))
+    {
+      for (layer_order_pos = 0; layer_order_pos < layer_count; layer_order_pos++)
+      {
+        u32 layer_bit = ((layer_order[layer_order_pos] & 0x04) != 0) ? 0x10 : 0x04;
+
+        if ((bldcnt & enable_flags & layer_bit) != 0)
+          fade_pos = layer_order_pos;
+      }
+    }
+    else
+    {
+      // Only the backdrop can be faded without affecting the BG
+      fade = bldcnt & 0x20;
+    }
+  }
 
   fill_line_bg(normal, scanline, start, end);
+
+  if ((fade != 0) && (fade_pos < 0))
+    fade_scanline_bitmap(scanline, start, end, bldcnt);
 
   for (layer_order_pos = 0; layer_order_pos < layer_count; layer_order_pos++)
   {
@@ -3027,9 +4218,15 @@ static void render_scanline_conditional_bitmap(u32 start, u32 end, u16 *scanline
     {
       if ((enable_flags & 0x04) != 0)
       {
-        layer_renderers->normal_render(start, end, scanline);
+        if (((pIO_REG(REG_BG2CNT) & 0x40) != 0) && ((pIO_REG(REG_MOSAIC) & 0xFF) != 0))
+          render_scanline_mosaic_bitmap(start, end, scanline, layer_renderers);
+        else
+          layer_renderers->normal_render(start, end, scanline);
       }
     }
+
+    if ((fade != 0) && (fade_pos == (s32)layer_order_pos))
+      fade_scanline_bitmap(scanline, start, end, bldcnt);
   }
 }
 
@@ -3056,7 +4253,7 @@ static void render_scanline_conditional_bitmap(u32 start, u32 end, u16 *scanline
                                                                               \
   if (window_##window_number##_y1 > window_##window_number##_y2)              \
   {                                                                           \
-    if ((((pIO_REG(REG_VCOUNT) <= window_##window_number##_y2) || (pIO_REG(REG_VCOUNT) > window_##window_number##_y1)) || (window_##window_number##_y2 > 227)) && \
+    if ((((pIO_REG(REG_VCOUNT) < window_##window_number##_y2) || (pIO_REG(REG_VCOUNT) >= window_##window_number##_y1)) || (window_##window_number##_y2 > 227)) && \
         (window_##window_number##_y1 <= 227))                                 \
     {                                                                         \
       window_x_coords(window_number);                                         \
@@ -3127,15 +4324,15 @@ static void render_scanline_conditional_bitmap(u32 start, u32 end, u16 *scanline
   {                                                                           \
     if (window_1_x1 > window_1_x2)                                            \
     {                                                                         \
-      render_window_segment_clip(type, start, end, 0, window_1_x2, 1, bldcnt_winin); \
+      render_window_segment_clip(type, start, end, 0, window_1_x2, 1, bldcnt); \
       render_window_segment_clip(type, start, end, window_1_x2, window_1_x1, out, bldcnt); \
-      render_window_segment_clip(type, start, end, window_1_x1, 240, 1, bldcnt_winin); \
+      render_window_segment_clip(type, start, end, window_1_x1, 240, 1, bldcnt); \
     }                                                                         \
     else                                                                      \
     {                                                                         \
       window_1_x2 = LIMIT_MAX(window_1_x2, 240);                              \
       render_window_segment_clip(type, start, end, 0, window_1_x1, out, bldcnt); \
-      render_window_segment_clip(type, start, end, window_1_x1, window_1_x2, 1, bldcnt_winin); \
+      render_window_segment_clip(type, start, end, window_1_x1, window_1_x2, 1, bldcnt); \
       render_window_segment_clip(type, start, end, window_1_x2, 240, out, bldcnt); \
     }                                                                         \
   }                                                                           \
@@ -3195,15 +4392,15 @@ static void render_scanline_conditional_bitmap(u32 start, u32 end, u16 *scanline
   {                                                                           \
     if (window_1_x1 > window_1_x2)                                            \
     {                                                                         \
-      render_window_segment_clip(type, start, end, 0, window_1_x2, 1, bldcnt_winin); \
+      render_window_segment_clip(type, start, end, 0, window_1_x2, 1, bldcnt); \
       render_window_segment_clip_obj(type, start, end, window_1_x2, window_1_x1); \
-      render_window_segment_clip(type, start, end, window_1_x1, 240, 1, bldcnt_winin); \
+      render_window_segment_clip(type, start, end, window_1_x1, 240, 1, bldcnt); \
     }                                                                         \
     else                                                                      \
     {                                                                         \
       window_1_x2 = LIMIT_MAX(window_1_x2, 240);                              \
       render_window_segment_clip_obj(type, start, end, 0, window_1_x1);       \
-      render_window_segment_clip(type, start, end, window_1_x1, window_1_x2, 1, bldcnt_winin); \
+      render_window_segment_clip(type, start, end, window_1_x1, window_1_x2, 1, bldcnt); \
       render_window_segment_clip_obj(type, start, end, window_1_x2, 240);     \
     }                                                                         \
   }                                                                           \
@@ -3218,15 +4415,15 @@ static void render_scanline_conditional_bitmap(u32 start, u32 end, u16 *scanline
   if (window_##window_number##_x1 > window_##window_number##_x2)              \
   {                                                                           \
     limit_window_horizontal_dimensions(window_number);                        \
-    render_window_segment(type, 0, window_##window_number##_x2, window_number, bldcnt_winin); \
+    render_window_segment(type, 0, window_##window_number##_x2, window_number, bldcnt); \
     render_window_segment(type, window_##window_number##_x2, window_##window_number##_x1, out, bldcnt); \
-    render_window_segment(type, window_##window_number##_x1, 240, window_number, bldcnt_winin); \
+    render_window_segment(type, window_##window_number##_x1, 240, window_number, bldcnt); \
   }                                                                           \
   else                                                                        \
   {                                                                           \
     limit_window_horizontal_dimensions(window_number);                        \
     render_window_segment(type, 0, window_##window_number##_x1, out, bldcnt); \
-    render_window_segment(type, window_##window_number##_x1, window_##window_number##_x2, window_number, bldcnt_winin); \
+    render_window_segment(type, window_##window_number##_x1, window_##window_number##_x2, window_number, bldcnt); \
     render_window_segment(type, window_##window_number##_x2, 240, out, bldcnt); \
   }                                                                           \
 
@@ -3234,15 +4431,15 @@ static void render_scanline_conditional_bitmap(u32 start, u32 end, u16 *scanline
   if (window_##front##_x1 > window_##front##_x2)                              \
   {                                                                           \
     limit_window_horizontal_dimensions(front);                                \
-    render_window_segment(type, 0, window_##front##_x2, front, bldcnt_winin); \
+    render_window_segment(type, 0, window_##front##_x2, front, bldcnt); \
     render_window_clip_##back(type, window_##front##_x2, window_##front##_x1);\
-    render_window_segment(type, window_##front##_x1, 240, front, bldcnt_winin); \
+    render_window_segment(type, window_##front##_x1, 240, front, bldcnt); \
   }                                                                           \
   else                                                                        \
   {                                                                           \
     limit_window_horizontal_dimensions(front);                                \
     render_window_clip_##back(type, 0, window_##front##_x1);                  \
-    render_window_segment(type, window_##front##_x1, window_##front##_x2, front, bldcnt_winin); \
+    render_window_segment(type, window_##front##_x1, window_##front##_x2, front, bldcnt); \
     render_window_clip_##back(type, window_##front##_x2, 240);                \
   }                                                                           \
 
@@ -3253,7 +4450,6 @@ static void render_scanline_window_##type(u16 *scanline, u16 dispcnt)         \
   u16 winin  = pIO_REG(REG_WININ);                                            \
   u16 winout = pIO_REG(REG_WINOUT);                                           \
   u16 window_out_enable = winout & 0x3F;                                      \
-  u16 bldcnt_winin = bldcnt | WINDOW_INSIDE;                                  \
                                                                               \
   render_scanline_layer_functions_##type();                                   \
                                                                               \
@@ -3324,7 +4520,96 @@ static void render_scanline_window_##type(u16 *scanline, u16 dispcnt)         \
 render_scanline_window_builder(tile);
 render_scanline_window_builder(bitmap);
 
-void update_scanline(void)
+// A BG that is enabled in the middle of the screen takes three lines to be seen (two in the
+// bitmap modes), except if it was disabled in the line before. Games that change the mode between
+// two lines count on it, or the first lines of the new BG are wrong.
+
+static u32 bg_last_enabled;
+static u32 bg_waiting;
+
+static u32 __attribute__((noinline)) delay_changed_bg(u32 enabled, u32 video_mode)
+{
+  static s8 lines_left[4];
+  u32 last_enabled = bg_last_enabled;
+  u32 waiting = bg_waiting;
+  u32 i;
+
+  for (i = 0; i < 4; i++)
+  {
+    const u32 bit = 1 << i;
+
+    if ((enabled & bit) != 0)
+    {
+      // Positive if it is not seen yet, negative if it was disabled in the last line
+      if ((last_enabled & bit) == 0)
+        lines_left[i] = (((waiting & bit) != 0) && (lines_left[i] < 0)) ? 0 : ((video_mode < 3) ? 3 : 2);
+      else if (((waiting & bit) != 0) && (lines_left[i] > 0))
+        lines_left[i]--;
+      else
+        continue;
+    }
+    else
+    {
+      if ((last_enabled & bit) != 0)
+        lines_left[i] = (((waiting & bit) != 0) && (lines_left[i] > 0)) ? 0 : -1;
+      else if (((waiting & bit) != 0) && (lines_left[i] < 0))
+        lines_left[i]++;
+      else
+        continue;
+    }
+
+    if (lines_left[i] != 0)
+      waiting |= bit;
+    else
+      waiting &= ~bit;
+  }
+
+  bg_last_enabled = enabled;
+  bg_waiting = waiting;
+
+  for (i = 0; i < 4; i++)
+  {
+    if (((waiting & (1 << i)) != 0) && (lines_left[i] > 0))
+      enabled &= ~(1 << i);
+  }
+
+  return enabled;
+}
+
+static inline u32 delay_enabled_bg(u32 enabled, u32 line, u32 video_mode)
+{
+  enabled &= 0x0F;
+
+  if (line == 0)
+  {
+    bg_waiting = 0;
+    bg_last_enabled = enabled;
+  }
+
+  if ((enabled == bg_last_enabled) && (bg_waiting == 0))
+    return enabled;
+
+  return delay_changed_bg(enabled, video_mode);
+}
+
+static u32 is_window_0_whole_line(void)
+{
+  const u32 x = pIO_REG(REG_WIN0H);
+  const u32 y1 = pIO_REG(REG_WIN0V) >> 8;
+  const u32 y2 = pIO_REG(REG_WIN0V) & 0xFF;
+  const u32 line = pIO_REG(REG_VCOUNT);
+
+  // From 0 to 240 or more, see window_coords()
+  if ((x < 240) || (x > 0xFF) || (y1 > 227))
+    return 0;
+
+  if (y1 > y2)
+    return (line < y2) || (line >= y1);
+
+  return ((line >= y1) && (line < y2)) || (y2 > 227);
+}
+
+static void render_scanline(void)
 {
   u16 dispcnt = pIO_REG(REG_DISPCNT);
   u16 *screen_offset = screen_texture + (pIO_REG(REG_VCOUNT) << 8);
@@ -3347,6 +4632,18 @@ void update_scanline(void)
   {
     order_obj(video_mode);
     oam_update = 0;
+  }
+
+  dispcnt = (dispcnt & 0xF0FF) | (delay_enabled_bg(dispcnt >> 8, pIO_REG(REG_VCOUNT), video_mode) << 8);
+
+  // Many games leave a window over the whole screen. Then it only turns layers off, and it
+  // is faster to draw the line without windows.
+  if (((dispcnt & 0x2000) != 0) && (video_mode < 3) && (is_window_0_whole_line() != 0))
+  {
+    const u32 enable = pIO_REG(REG_WININ) & 0x3F;
+
+    if (((enable & 0x20) != 0) || ((pIO_REG(REG_BLDCNT) & 0x00C0) == 0))
+      dispcnt &= 0x00FF | ((enable & 0x1F) << 8);
   }
 
   order_layers((dispcnt >> 8) & active_layers[video_mode]);
@@ -3382,346 +4679,107 @@ void update_scanline(void)
     }
   }
 
-  // Apply color correction + brightness. Three paths, fastest to slowest:
-  //
-  // 1. Identity  — all sliders neutral, no color correction: just OR the alpha bit.
-  //    Uses u32 pairs to process 2 pixels per store (120 iterations instead of 240).
-  //
-  // 2. Separable — brightness/contrast/colortemp only (no saturation, no color correction,
-  //    no RGB boost): per-channel 32-byte LUTs (96 bytes total) that fit in a few cache
-  //    lines and stay hot across all 160 scanlines.
-  //
-  // 3. Full LUT  — saturation or color correction active: 64 KB combined_lut with
-  //    software prefetch to overlap cache-miss latency, processed as u32 pairs.
-  {
-    u32 *row32 = (u32 *)screen_offset;
+}
 
-    if (lut_is_identity)
+#undef io_registers
+#undef affine_reference_x
+#undef affine_reference_y
+
+// Lines are not drawn when they end. Their state is stored here, and they are drawn
+// together, so the renderers and the game do not evict each other from the instruction
+// cache 160 times per frame. The pending lines have to be drawn before anything changes
+// the VRAM, the palette or the OAM (see draw_pending_lines in mips_stub.S and
+// dma_transfer), and when the screen ends.
+//
+// Most of the registers are usually the same in the whole screen, so they are only
+// stored when one of them changes. DISPSTAT and VCOUNT, in the same word, are apart.
+
+#define LINE_REGISTER_WORDS (LINE_REGISTERS / 2)
+#define LINE_VCOUNT_WORD (REG_VCOUNT / 2)
+
+// The registers are used as u16 everywhere else
+typedef u32 __attribute__((may_alias)) RegisterWord;
+
+typedef struct
+{
+  u32 vcount;
+  u32 *registers;
+  s32 affine_x[2];
+  s32 affine_y[2];
+} LineState;
+
+static LineState ALIGN_DATA pending_line[GBA_SCREEN_HEIGHT];
+static u32 ALIGN_DATA pending_registers[GBA_SCREEN_HEIGHT][LINE_REGISTER_WORDS];
+static u32 *last_registers = pending_registers[0];
+u32 pending_lines = 0;
+
+void render_pending_lines(void)
+{
+  LineState *line = pending_line;
+  u32 *registers = NULL;
+  u32 lines = pending_lines;
+
+  pending_lines = 0;
+
+  if (palette_update != 0)
+    update_screen_palette();
+
+  for (; lines > 0; lines--, line++)
+  {
+    if (line->registers != registers)
     {
-      // Opt 1: u32 pairs — OR alpha into 2 pixels per iteration
-      for (u32 x = 0; x < 120; x++)
-        row32[x] |= 0x80008000u;
+      registers = line->registers;
+      memcpy(line_registers, registers, sizeof(line_registers));
     }
-    else if (lut_is_separable)
-    {
-      // Opt 2: cache-hot per-channel LUTs, u32 pairs
-      for (u32 x = 0; x < 120; x++)
-      {
-        u32 pair = row32[x];
-        u32 lo   = pair        & 0x7FFF;
-        u32 hi   = (pair >> 16) & 0x7FFF;
-        u32 o_lo = ((u32)chan_lut_r[(lo >> 10) & 0x1F] << 10)
-                 | ((u32)chan_lut_g[(lo >>  5) & 0x1F] <<  5)
-                 |  (u32)chan_lut_b[ lo        & 0x1F]
-                 | 0x8000u;
-        u32 o_hi = ((u32)chan_lut_r[(hi >> 10) & 0x1F] << 10)
-                 | ((u32)chan_lut_g[(hi >>  5) & 0x1F] <<  5)
-                 |  (u32)chan_lut_b[ hi        & 0x1F]
-                 | 0x8000u;
-        row32[x] = o_lo | (o_hi << 16);
-      }
-    }
-    else if (combined_lut)
-    {
-      // Opt 3: full 64 KB LUT — u32 pairs + prefetch to hide cache-miss latency.
-      // Prefetch LUT entries for a pair 4 positions ahead while processing current pair.
-      for (u32 x = 0; x < 120; x++)
-      {
-        if (x + 4 < 120)
-        {
-          u32 ahead = row32[x + 4];
-          __builtin_prefetch(&combined_lut[ ahead        & 0x7FFF], 0, 0);
-          __builtin_prefetch(&combined_lut[(ahead >> 16) & 0x7FFF], 0, 0);
-        }
-        u32 pair = row32[x];
-        u32 lo   = pair        & 0x7FFF;
-        u32 hi   = (pair >> 16) & 0x7FFF;
-        row32[x] = (u32)combined_lut[lo] | ((u32)combined_lut[hi] << 16);
-      }
-    }
+
+    ((RegisterWord *)line_registers)[LINE_VCOUNT_WORD] = line->vcount;
+    line_affine_x[0] = line->affine_x[0];
+    line_affine_x[1] = line->affine_x[1];
+    line_affine_y[0] = line->affine_y[0];
+    line_affine_y[1] = line->affine_y[1];
+    render_scanline();
   }
+}
+
+static u32 line_registers_changed(const RegisterWord *current)
+{
+  u32 changed = current[0] ^ last_registers[0];
+  u32 i;
+
+  for (i = LINE_VCOUNT_WORD + 1; i < LINE_REGISTER_WORDS; i++)
+    changed |= current[i] ^ last_registers[i];
+
+  return changed;
+}
+
+void update_scanline(void)
+{
+  const RegisterWord *current = (RegisterWord *)io_registers;
+  LineState *line;
+
+  // Turning the screen off and on can make a line end more than once
+  if (pending_lines == GBA_SCREEN_HEIGHT)
+    render_pending_lines();
+
+  if ((pending_lines == 0) || (line_registers_changed(current) != 0))
+  {
+    last_registers = (pending_lines == 0) ? pending_registers[0] : (last_registers + LINE_REGISTER_WORDS);
+    memcpy(last_registers, current, sizeof(pending_registers[0]));
+  }
+
+  line = pending_line + pending_lines;
+  line->vcount = current[LINE_VCOUNT_WORD];
+  line->registers = last_registers;
+  line->affine_x[0] = affine_reference_x[0];
+  line->affine_x[1] = affine_reference_x[1];
+  line->affine_y[0] = affine_reference_y[0];
+  line->affine_y[1] = affine_reference_y[1];
+  pending_lines++;
 
   affine_reference_x[0] += *((s16 *)io_registers + REG_BG2PB);
   affine_reference_y[0] += *((s16 *)io_registers + REG_BG2PD);
   affine_reference_x[1] += *((s16 *)io_registers + REG_BG3PB);
   affine_reference_y[1] += *((s16 *)io_registers + REG_BG3PD);
-}
-
-// Initialize color correction lookup tables (call once at startup)
-void init_color_correction_luts(void)
-{
-  if (color_luts_initialized)
-    return;
-    
-  if (!gpsp_color_lut)   gpsp_color_lut   = (u16*)safe_malloc(32768 * sizeof(u16));
-  if (!retro_color_lut)  retro_color_lut  = (u16*)safe_malloc(32768 * sizeof(u16));
-  if (!agb101_color_lut) agb101_color_lut = (u16*)safe_malloc(32768 * sizeof(u16));
-  if (!lcd_dim_lut)      lcd_dim_lut      = (u16*)safe_malloc(32768 * sizeof(u16));
-  if (!combined_lut)     combined_lut     = (u16*)safe_malloc(32768 * sizeof(u16));
-    
-  // --- GPSP color correction ---
-  for (int rgb555 = 0; rgb555 < 32768; rgb555++)
-  {
-    u32 r = (rgb555 >> 10) & 0x1F;
-    u32 g = (rgb555 >> 5)  & 0x1F;
-    u32 b =  rgb555        & 0x1F;
-    
-    u32 r8 = (r << 3) | (r >> 2);
-    u32 g8 = (g << 3) | (g >> 2);
-    u32 b8 = (b << 3) | (b >> 2);
-    
-    u32 r_new = (205 * r8 + 61 * g8) >> 8;
-    u32 g_new = (32 * r8 + 170 * g8 + 54 * b8) >> 8;
-    u32 b_new = (50 * r8 + 19 * g8 + 186 * b8) >> 8;
-    
-    r_new = (r_new > 255) ? 255 : r_new;
-    g_new = (g_new > 255) ? 255 : g_new;
-    b_new = (b_new > 255) ? 255 : b_new;
-    
-    gpsp_color_lut[rgb555] = ((r_new >> 3) << 10) | ((g_new >> 3) << 5) | (b_new >> 3) | 0x8000;
-  }
-  
-  // --- Retro correction (original unlit GBA feel) ---
-  for (int rgb555 = 0; rgb555 < 32768; rgb555++)
-  {
-    u16 r = (rgb555 >> 10) & 0x1F;
-    u16 g = (rgb555 >> 5)  & 0x1F;
-    u16 b =  rgb555        & 0x1F;
-    
-    r = (r * 22) >> 5;
-    g = (g * 24) >> 5;
-    b = (b * 20) >> 5;
-    
-    if (g < 28) g += 2;
-    if (r < 29) r += 1;
-    
-    retro_color_lut[rgb555] = (r << 10) | (g << 5) | b | 0x8000;
-  }
-
-  // --- AGS-101 (GBA SP backlit screen — vivid, slightly cooler) ---
-  for (int rgb555 = 0; rgb555 < 32768; rgb555++)
-  {
-    u32 r = (rgb555 >> 10) & 0x1F;
-    u32 g = (rgb555 >> 5)  & 0x1F;
-    u32 b =  rgb555        & 0x1F;
-
-    u32 r8 = (r << 3) | (r >> 2);
-    u32 g8 = (g << 3) | (g >> 2);
-    u32 b8 = (b << 3) | (b >> 2);
-
-    // Empirical matrix based on AGS-101 screen measurements
-    u32 r_n = (r8 * 240 + g8 * 16) >> 8;
-    u32 g_n = (g8 * 220 + b8 * 36) >> 8;
-    u32 b_n = (b8 * 230 + r8 * 26) >> 8;
-
-    r_n = (r_n > 255) ? 255 : r_n;
-    g_n = (g_n > 255) ? 255 : g_n;
-    b_n = (b_n > 255) ? 255 : b_n;
-
-    agb101_color_lut[rgb555] = ((r_n >> 3) << 10) | ((g_n >> 3) << 5) | (b_n >> 3) | 0x8000;
-  }
-
-  // --- LCD dim (original GBA without backlight — dark, greenish, low contrast) ---
-  for (int rgb555 = 0; rgb555 < 32768; rgb555++)
-  {
-    u32 r = (rgb555 >> 10) & 0x1F;
-    u32 g = (rgb555 >> 5)  & 0x1F;
-    u32 b =  rgb555        & 0x1F;
-
-    r = (r * 18) >> 5;   // ~56% brightness
-    g = (g * 20) >> 5;   // ~62% brightness, greener
-    b = (b * 14) >> 5;   // ~44% brightness, less blue
-
-    if (g < 30) g = (g * 34) >> 5;  // Characteristic greenish tint
-
-    r = (r > 31) ? 31 : r;
-    g = (g > 31) ? 31 : g;
-    b = (b > 31) ? 31 : b;
-
-    lcd_dim_lut[rgb555] = (r << 10) | (g << 5) | b | 0x8000;
-  }
-
-  color_luts_initialized = 1;
-
-  // Build initial combined LUT (color off + default brightness)
-  rebuild_combined_lut();
-}
-
-// Rebuild the combined color+brightness+contrast+saturation+colortemp LUT.
-// Call whenever any visual option changes. Single pass per scanline.
-void rebuild_combined_lut(void)
-{
-  if (!combined_lut)
-    combined_lut = (u16*)safe_malloc(32768 * sizeof(u16));
-
-  // Select source color correction LUT (NULL = identity)
-  u16 *src = NULL;
-  switch (option_color_correction) {
-    case COLOR_CORRECTION_GPSP:    src = gpsp_color_lut;   break;
-    case COLOR_CORRECTION_RETRO:   src = retro_color_lut;  break;
-    case COLOR_CORRECTION_AGS101:  src = agb101_color_lut; break;
-    case COLOR_CORRECTION_LCD_DIM: src = lcd_dim_lut;      break;
-    default: src = NULL; break;
-  }
-
-  // Pre-compute adjustment factors in 8.8 fixed point
-  // Brightness: 4->256 (neutral), 0->128, 8->384
-  u32 bright_factor = 128 + (option_brightness * 32);
-
-  // Contrast: 4->neutral, 0->flat, 8->high
-  // Applied as: out = (in - 128) * factor + 128
-  // factor: 4->256, 0->128 (soft), 8->384 (punchy)
-  u32 contrast_factor = 128 + (option_contrast * 32);
-
-  // Saturation: 8->neutral, 0->grayscale, 16->vivid
-  // factor 0..256: 0=full grayscale, 256=neutral, 512=double sat
-  u32 sat_factor = option_saturation * 32; // 0->0, 8->256, 16->512
-
-  // Color temperature: 8->neutral, 0->warm (boost R, cut B), 16->cool (cut R, boost B)
-  // Each step = COLORTEMP_STEP units in 8-bit space; max shift ±(8 * COLORTEMP_STEP).
-  s32 temp_r = (s32)(option_colortemp - 8) * (-COLORTEMP_STEP); // warm=+R, cool=-R
-  s32 temp_b = (s32)(option_colortemp - 8) * ( COLORTEMP_STEP); // warm=-B, cool=+B
-
-  u8 all_neutral = (option_brightness == BRIGHTNESS_DEFAULT &&
-                    option_contrast   == CONTRAST_DEFAULT   &&
-                    option_saturation == SATURATION_DEFAULT &&
-                    option_colortemp  == COLORTEMP_DEFAULT  &&
-                    option_color_r    == COLOR_RGB_DEFAULT  &&
-                    option_color_g    == COLOR_RGB_DEFAULT  &&
-                    option_color_b    == COLOR_RGB_DEFAULT);
-
-  // Is the adjustment channel-separable?
-  // True when: no color correction LUT, no saturation mixing, no cross-channel RGB boost.
-  // Brightness, contrast, and colortemp all operate independently per channel.
-  u8 separable = (!src &&
-                  option_saturation == SATURATION_DEFAULT &&
-                  option_color_r    == COLOR_RGB_DEFAULT  &&
-                  option_color_g    == COLOR_RGB_DEFAULT  &&
-                  option_color_b    == COLOR_RGB_DEFAULT);
-
-  // Fast path: no color correction, all sliders neutral → LUT is just (i | 0x8000).
-  // Mark as identity so the per-scanline loop can use a cheaper OR instead of a lookup.
-  lut_is_identity  = (all_neutral && !src);
-  lut_is_separable = (!lut_is_identity && separable);
-
-  // Separable path: build 3×32-byte per-channel LUTs (96 bytes total, cache-hot).
-  // Covers the common "only brightness/contrast/colortemp tweaked" scenario.
-  if (lut_is_separable)
-  {
-    for (int i = 0; i < 32; i++)
-    {
-      // Expand 5-bit channel value to 8-bit
-      s32 val_r = (i * 255) / 31;
-      s32 val_g = val_r;
-      s32 val_b = val_r;
-
-      // Brightness
-      if (option_brightness != BRIGHTNESS_DEFAULT) {
-        val_r = (val_r * (s32)bright_factor) >> 8;
-        val_g = (val_g * (s32)bright_factor) >> 8;
-        val_b = (val_b * (s32)bright_factor) >> 8;
-      }
-
-      // Contrast
-      if (option_contrast != CONTRAST_DEFAULT) {
-        val_r = (((val_r - 128) * (s32)contrast_factor) >> 8) + 128;
-        val_g = (((val_g - 128) * (s32)contrast_factor) >> 8) + 128;
-        val_b = (((val_b - 128) * (s32)contrast_factor) >> 8) + 128;
-      }
-
-      // Color temperature (different per channel)
-      if (option_colortemp != COLORTEMP_DEFAULT) {
-        val_r += temp_r;
-        val_b += temp_b;
-      }
-
-      // Clamp and compress back to 5-bit
-      chan_lut_r[i] = (u8)((val_r < 0 ? 0 : val_r > 255 ? 255 : val_r) >> 3);
-      chan_lut_g[i] = (u8)((val_g < 0 ? 0 : val_g > 255 ? 255 : val_g) >> 3);
-      chan_lut_b[i] = (u8)((val_b < 0 ? 0 : val_b > 255 ? 255 : val_b) >> 3);
-    }
-    return;  // channel LUTs built — combined_lut not needed for this case
-  }
-
-  for (int i = 0; i < 32768; i++)
-  {
-    // Step 1: apply color correction LUT (or identity)
-    u16 c = src ? src[i] : (u16)(i | 0x8000);
-
-    if (all_neutral && !src) {
-      combined_lut[i] = c;
-      continue;
-    }
-
-    // Extract to 0-255 range for math
-    s32 r = (((c >> 10) & 0x1F) * 255) / 31;
-    s32 g = (((c >>  5) & 0x1F) * 255) / 31;
-    s32 b = (( c        & 0x1F) * 255) / 31;
-
-    // Step 2: Brightness
-    if (option_brightness != BRIGHTNESS_DEFAULT) {
-      r = (r * (s32)bright_factor) >> 8;
-      g = (g * (s32)bright_factor) >> 8;
-      b = (b * (s32)bright_factor) >> 8;
-    }
-
-    // Step 3: Contrast — pivot around midpoint 128
-    if (option_contrast != CONTRAST_DEFAULT) {
-      r = (((r - 128) * (s32)contrast_factor) >> 8) + 128;
-      g = (((g - 128) * (s32)contrast_factor) >> 8) + 128;
-      b = (((b - 128) * (s32)contrast_factor) >> 8) + 128;
-    }
-
-    // Step 4: Saturation — blend toward luminance
-    if (option_saturation != SATURATION_DEFAULT) {
-      // Rec.601 luminance weights
-      s32 luma = (r * 77 + g * 150 + b * 29) >> 8;
-      r = luma + (((r - luma) * (s32)sat_factor) >> 8);
-      g = luma + (((g - luma) * (s32)sat_factor) >> 8);
-      b = luma + (((b - luma) * (s32)sat_factor) >> 8);
-    }
-
-    // Step 5: Color temperature
-    if (option_colortemp != COLORTEMP_DEFAULT) {
-      r += temp_r;
-      b += temp_b;
-    }
-
-    // Step 6: Selective color boost (option 0-8, 4=neutral)
-    // Only boosts/cuts pixels where that channel is dominant over the others.
-    // Gray/neutral pixels are unaffected; already-red pixels become more/less vivid.
-    // boost = (option - 4) as signed offset in [0..256] units.
-    // Applied as: excess = channel - avg(other two); out = channel + excess * boost / 256
-    if (option_color_r != COLOR_RGB_DEFAULT) {
-      s32 excess = r - ((g + b) >> 1);
-      if (excess > 0) {
-        s32 boost = (s32)option_color_r - 4; // -4..+4
-        r += (excess * boost * 32) >> 8;     // scale: 32/256 ≈ 12% per step
-      }
-    }
-    if (option_color_g != COLOR_RGB_DEFAULT) {
-      s32 excess = g - ((r + b) >> 1);
-      if (excess > 0) {
-        s32 boost = (s32)option_color_g - 4;
-        g += (excess * boost * 32) >> 8;
-      }
-    }
-    if (option_color_b != COLOR_RGB_DEFAULT) {
-      s32 excess = b - ((r + g) >> 1);
-      if (excess > 0) {
-        s32 boost = (s32)option_color_b - 4;
-        b += (excess * boost * 32) >> 8;
-      }
-    }
-
-    // Clamp to 0-255
-    r = r < 0 ? 0 : r > 255 ? 255 : r;
-    g = g < 0 ? 0 : g > 255 ? 255 : g;
-    b = b < 0 ? 0 : b > 255 ? 255 : b;
-
-    // Pack back to RGB555
-    combined_lut[i] = (u16)(((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3) | 0x8000);
-  }
 }
 
 void init_video(int devkit_version)
@@ -3763,8 +4821,9 @@ void init_video(int devkit_version)
 
   load_volume_icon(devkit_version);
   
-  // Initialize color correction lookup tables for performance
-  init_color_correction_luts();
+  // Now, before the games take the memory
+  color_table = (u16 *)safe_malloc(32768 * sizeof(u16));
+  update_color_table();
   
 }
 
@@ -3774,8 +4833,29 @@ void video_term(void)
   sceGuTerm();
 }
 
+// The GE draws the frame on its own while the CPU goes on with the vertical blank of
+// the GBA, that does not change screen_texture. Every list of a frame has its own
+// memory, as they can be waiting. Call finish_screen before anything that needs the
+// frame, uses the GE or writes to screen_texture again.
+
+static u8 screen_is_drawing = 0;
+
+void finish_screen(void)
+{
+  if (screen_is_drawing == 0)
+    return;
+
+  screen_is_drawing = 0;
+  sceGuSync(0, GU_SYNC_FINISH);
+
+  // Overlay borders (PNG overlay) — drawn last so they cover the grid at the edges.
+  render_overlay();
+}
+
 void flip_screen(u32 vsync)
 {
+  finish_screen();
+
   if (vsync != 0) sceDisplayWaitVblankStart();
 
   disp_frame = draw_frame;
@@ -3884,17 +4964,6 @@ static void generate_display_list(float mag)
 // Each GBA pixel becomes an exact 2×2 block — no smoothing, no rounding.
 // GPU then applies bilinear only for the sub-integer vertical step (320→272),
 // which is a much smaller interpolation than going directly from 160→272.
-// Sharp Bilinear pixel doubler: 240×160 → 480×320.
-// Grid filter is integrated here so the scale2x_buffer is only traversed once.
-//
-// Grid pixel layout in the 2×2 output block for each source pixel p:
-//   dst_t[sx*2]   dst_t[sx*2+1]     (even dst row = sy*2)
-//   dst_b[sx*2]   dst_b[sx*2+1]     (odd  dst row = sy*2+1)
-//
-//   grid=0:  p      p       p      p
-//   grid=1:  p      p       p30    p30   (subtle: odd row darkened)
-//   grid=2:  p      p28     p28    p24   (full:   odd col + odd row borders)
-//
 // Sharp Bilinear companion display list: same screen rect as the current display mode,
 // but UV coordinates are doubled (u=0..480, v=0..320) to map scale2x_buffer correctly.
 //
@@ -3959,106 +5028,373 @@ static void generate_display_list_2x_for_rect(u32 dx, u32 dy, u32 dw, u32 dh)
   sceGuFinish();
 }
 
-// Grid overlay — draws horizontal (and optional vertical) darkening strips over the
-// PSP framebuffer using GPU multiply blend. Runs after the main screen render so it
-// operates at native PSP resolution: no bilinear blurring, no CPU VRAM reads.
+// Grid overlay: multiplies the PSP framebuffer by the brightness of each column and of
+// each row. Runs in the GE, after the main screen render.
 //
-// Blend equation: result = 0×drawn_color + darken_factor×existing_framebuffer
-//   → each covered pixel is multiplied by darken_factor, leaving uncovered pixels intact.
-//
-// Subtle (grid=1): 159 horizontal strips, factor ≈ 30/32 = 93.75%.
-// Full   (grid=2): same horizontal strips + 239 vertical strips, each at 87.5%.
-//   Intersections receive 87.5%×87.5% ≈ 76.6%, matching the lut24 (75%) corner target.
-//
-// Vertex cache: the line positions depend only on the display rect (dx/dy/dw/dh) and
-// option_grid. The rect changes at most once per session (when the user picks a display
-// mode), so we store the last-built parameters and skip the rebuild + D-cache flush on
-// every subsequent frame. Once flushed to main RAM, the GPU DMA can reuse the buffer
-// indefinitely without further CPU involvement.
-static u32 gvtx_nh = 0, gvtx_nv = 0;             // cached vertex counts
-static u32 gvtx_last_dx = ~0u, gvtx_last_dy = ~0u;
-static u32 gvtx_last_dw = ~0u, gvtx_last_dh = ~0u;
-static u32 gvtx_last_grid = ~0u;
+// A GBA pixel is not a whole number of PSP pixels wide, so lines of one PSP pixel would be
+// uneven. Instead, each strip is as dark as the part of a line that it covers, and every
+// GBA pixel loses the same light.
+
+static u32 add_grid_strips(GridVertex *v, u32 is_column, u32 gba_size, u32 brightness, u32 width)
+{
+  const u32 first = (is_column != 0) ? cur_disp_dx : cur_disp_dy;
+  const u32 size  = (is_column != 0) ? cur_disp_dw : cur_disp_dh;
+  const u32 limit = (is_column != 0) ? PSP_SCREEN_WIDTH : PSP_SCREEN_HEIGHT;
+  const float scale = (float)gba_size / (float)size;
+  const float line = (float)width / 256.0f;
+  u32 count = 0;
+  u32 i;
+
+  for (i = 0; (i < size) && ((first + i) < limit); i++)
+  {
+    // What this strip covers, in GBA pixels. The line is at the end of each one.
+    float from = (float)i * scale;
+    const float to = from + scale;
+    float covered = 0.0f;
+
+    while (from < to)
+    {
+      const float cell = (float)(u32)(from + 0.0001f);
+      const float end = (to < (cell + 1.0f)) ? to : (cell + 1.0f);
+      const float dark = (from > (cell + 1.0f - line)) ? from : (cell + 1.0f - line);
+
+      if (end > dark)
+        covered += end - dark;
+
+      from = end + 0.0001f;
+    }
+
+    const u32 light = 255 - (u32)(((covered / scale) * (float)(255 - brightness)) + 0.5f);
+    const float x0 = (float)((is_column != 0) ? (first + i) : cur_disp_dx);
+    const float y0 = (float)((is_column != 0) ? cur_disp_dy : (first + i));
+
+    v[0].color = v[1].color = 0xFF000000 | (light << 16) | (light << 8) | light;
+    v[0].x = x0;
+    v[0].y = y0;
+    v[1].x = (is_column != 0) ? (x0 + 1.0f) : (x0 + (float)cur_disp_dw);
+    v[1].y = (is_column != 0) ? (y0 + (float)cur_disp_dh) : (y0 + 1.0f);
+    v[0].z = v[1].z = 0.0f;
+    v += 2;
+    count += 2;
+  }
+
+  return count;
+}
 
 static void apply_grid_overlay_gu(void)
 {
-  if (option_grid == 0) return;
+  // Brightness of the lines (0 to 255), their width (256 is a GBA pixel), and how much
+  // light is added to the whole screen to make up for them (255 is the double)
+  static const u8 grid_brightness[GRID_MAX + 1] = { 255, 208, 176, 144 };
+  static const u8 grid_width[GRID_MAX + 1]      = {   0, 112, 112, 112 };
+  static const u8 grid_light[GRID_MAX + 1]      = {   0,  16,  48,  84 };
+  static u32 last_dx = ~0u, last_dy, last_dw, last_dh, last_grid;
+  static u32 count;
 
-  const u32 dx = cur_disp_dx, dy = cur_disp_dy;
-  const u32 dw = cur_disp_dw, dh = cur_disp_dh;
+  // Without enlarging, there is no room for the lines
+  if ((option_grid == 0) || (option_grid > GRID_MAX) || (cur_disp_dw <= GBA_SCREEN_WIDTH))
+    return;
 
-  // Rebuild vertex arrays only when the display rect or grid mode has changed.
-  if (dx != gvtx_last_dx || dy != gvtx_last_dy ||
-      dw != gvtx_last_dw || dh != gvtx_last_dh ||
-      option_grid != gvtx_last_grid)
+  if ((cur_disp_dx != last_dx) || (cur_disp_dy != last_dy) || (cur_disp_dw != last_dw) ||
+      (cur_disp_dh != last_dh) || (option_grid != last_grid))
   {
-    gvtx_nh = 0;
-    for (u32 k = 1; k < GBA_SCREEN_HEIGHT; k++)
-    {
-      const float y = (float)(dy + (k * dh) / GBA_SCREEN_HEIGHT);
-      grid_vtx_h[gvtx_nh].x = (float)dx;        grid_vtx_h[gvtx_nh].y = y;        grid_vtx_h[gvtx_nh].z = 0.0f; gvtx_nh++;
-      grid_vtx_h[gvtx_nh].x = (float)(dx + dw); grid_vtx_h[gvtx_nh].y = y + 1.0f; grid_vtx_h[gvtx_nh].z = 0.0f; gvtx_nh++;
-    }
-    sceKernelDcacheWritebackRange(grid_vtx_h, gvtx_nh * sizeof(GridVtxF));
+    const u32 light = grid_light[option_grid];
 
-    gvtx_nv = 0;
-    if (option_grid == 2)
-    {
-      for (u32 k = 1; k < GBA_SCREEN_WIDTH; k++)
-      {
-        const float x = (float)(dx + (k * dw) / GBA_SCREEN_WIDTH);
-        grid_vtx_v[gvtx_nv].x = x;        grid_vtx_v[gvtx_nv].y = (float)dy;        grid_vtx_v[gvtx_nv].z = 0.0f; gvtx_nv++;
-        grid_vtx_v[gvtx_nv].x = x + 1.0f; grid_vtx_v[gvtx_nv].y = (float)(dy + dh); grid_vtx_v[gvtx_nv].z = 0.0f; gvtx_nv++;
-      }
-      sceKernelDcacheWritebackRange(grid_vtx_v, gvtx_nv * sizeof(GridVtxF));
-    }
+    grid_vertices[0].color = grid_vertices[1].color = 0xFF000000 | (light << 16) | (light << 8) | light;
+    grid_vertices[0].x = (float)cur_disp_dx;
+    grid_vertices[0].y = (float)cur_disp_dy;
+    grid_vertices[1].x = (float)(cur_disp_dx + cur_disp_dw);
+    grid_vertices[1].y = (float)(cur_disp_dy + cur_disp_dh);
+    grid_vertices[0].z = grid_vertices[1].z = 0.0f;
 
-    gvtx_last_dx = dx; gvtx_last_dy = dy;
-    gvtx_last_dw = dw; gvtx_last_dh = dh;
-    gvtx_last_grid = option_grid;
+    count = 2;
+    count += add_grid_strips(grid_vertices + count, 1, GBA_SCREEN_WIDTH,
+     grid_brightness[option_grid], grid_width[option_grid]);
+    count += add_grid_strips(grid_vertices + count, 0, GBA_SCREEN_HEIGHT,
+     grid_brightness[option_grid], grid_width[option_grid]);
+    sceKernelDcacheWritebackRange(grid_vertices, count * sizeof(GridVertex));
+
+    last_dx = cur_disp_dx;
+    last_dy = cur_disp_dy;
+    last_dw = cur_disp_dw;
+    last_dh = cur_disp_dh;
+    last_grid = option_grid;
   }
 
-  // Use cached counts from here on (valid whether we just rebuilt or reused).
-  const u32 nh = gvtx_nh;
-  const u32 nv = gvtx_nv;
-
-  // GU FIX blend color: 8-bit per channel, uniform R=G=B so endianness doesn't matter.
-  // subtle: 0xEF/0xFF ≈ 93.75% (matches grid_lut30 factor 30/32)
-  // full  : 0xDF/0xFF ≈ 87.45% (matches grid_lut28 factor 28/32)
-  const u32 darken = (option_grid == 1) ? 0x00EFEFEFu : 0x00DFDFDFu;
-
-  // GPU pass: multiply-blend lines over the current framebuffer.
-  // display_list is safe to reuse here — we've already sceGuSync'd the main render.
-  sceGuStart(GU_DIRECT, display_list);
+  sceGuStart(GU_DIRECT, display_list_grid);
   sceGuDisable(GU_TEXTURE_2D);
   sceGuEnable(GU_BLEND);
-  // result = 0×src + darken×dst  →  darken the framebuffer under each strip
-  sceGuBlendFunc(GU_ADD, GU_FIX, GU_FIX, 0x00000000u, darken);
-
-  sceGuDrawArray(GU_SPRITES,
-                 GU_VERTEX_32BITF | GU_TRANSFORM_2D,
-                 (s32)nh, NULL, grid_vtx_h);
-
-  if (option_grid == 2)
-  {
-    // Vertical pass: intersections are re-darkened by the same factor, giving
-    // 87.5% × 87.5% ≈ 76.6% at corners (close to lut24's 75% target).
-    sceGuDrawArray(GU_SPRITES,
-                   GU_VERTEX_32BITF | GU_TRANSFORM_2D,
-                   (s32)nv, NULL, grid_vtx_v);
-  }
-
+  // Lines: result = 0 * strip + strip * screen
+  sceGuBlendFunc(GU_ADD, GU_FIX, GU_SRC_COLOR, 0, 0);
+  sceGuDrawArray(GU_SPRITES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D,
+   (s32)(count - 2), NULL, grid_vertices + 2);
+  // Light: result = light * screen + screen. It goes after the lines, because then the
+  // white of the pixels that is lost for being more than white is still in their lines.
+  sceGuBlendFunc(GU_ADD, GU_DST_COLOR, GU_FIX, 0, 0x00FFFFFF);
+  sceGuDrawArray(GU_SPRITES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D,
+   2, NULL, grid_vertices);
   sceGuDisable(GU_BLEND);
   sceGuEnable(GU_TEXTURE_2D);
   sceGuFinish();
-  sceGuSync(0, GU_SYNC_FINISH);
+}
+
+// Draw a 240x160 texture over the current draw buffer, pixel by pixel.
+
+static void draw_gba_texture(u16 *texture)
+{
+  Vertex *v;
+  u32 i;
+
+  sceGuTexImage(0, 256, 256, GBA_LINE_SIZE, texture);
+  sceGuTexFlush();
+
+  v = (Vertex *)sceGuGetMemory(VERTEX_COUNT * sizeof(Vertex));
+  if (v == NULL)
+    return;
+
+  memset(v, 0, VERTEX_COUNT * sizeof(Vertex));
+
+  for (i = 0; i < VERTEX_COUNT / 2; i++)
+  {
+    u32 end = LIMIT_MAX((i + 1) * SLICE, GBA_SCREEN_WIDTH);
+
+    v[i * 2].u = v[i * 2].x = i * SLICE;
+    v[i * 2 + 1].u = v[i * 2 + 1].x = end;
+    v[i * 2 + 1].v = v[i * 2 + 1].y = GBA_SCREEN_HEIGHT;
+  }
+
+  sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, VERTEX_COUNT, 0, v);
+}
+
+// Look for games that alternate two images: points of the screen that have one color
+// in the odd frames and another one in the even frames, for the last four frames.
+// Moving things change every time, and still ones never do. The exception are the
+// dithered backgrounds, that can look the same again after two frames of scroll: the
+// frames where a text BG is moving are not taken as flicker.
+// The points can miss something small, like a shadow, and they are useless while the screen
+// moves. So look at the sprites in use too: how many of each size, wherever they are.
+
+#define FLICKER_COLUMNS    16
+#define FLICKER_ROWS       20
+#define FLICKER_POINTS     (FLICKER_COLUMNS * FLICKER_ROWS)
+#define FLICKER_MIN_POINTS 6    // to say that a frame flickers
+#define FLICKER_FRAMES     9    // frames kept
+
+static u8 flicker_found = 0;
+
+// The scroll of the text BGs in use.
+
+static u32 text_scroll_checksum(void)
+{
+  static const u8 text_layers[8] = { 0x0F, 0x03, 0, 0, 0, 0, 0, 0 };
+  u16 dispcnt = pIO_REG(REG_DISPCNT);
+  u32 layers = (dispcnt >> 8) & text_layers[dispcnt & 0x07];
+  u32 checksum = layers;
+  u32 i;
+
+  for (i = 0; i < 4; i++)
+  {
+    if (((layers >> i) & 1) != 0)
+    {
+      checksum = (checksum * 0x01000193) ^ pIO_REG(REG_BG0HOFS + (i << 1));
+      checksum = (checksum * 0x01000193) ^ pIO_REG(REG_BG0VOFS + (i << 1));
+    }
+  }
+
+  return checksum;
+}
+
+static u32 sprites_checksum(void)
+{
+  u16 *oam = (u16 *)oam_ram;
+  u32 checksum = 0;
+  u32 i;
+
+  if ((pIO_REG(REG_DISPCNT) & 0x1000) == 0)
+    return 0;
+
+  for (i = 0; i < 128; i++, oam += 4)
+  {
+    u32 attribute0 = oam[0];
+    u32 size = ((attribute0 >> 14) << 2) | (oam[1] >> 14);
+    u32 x = oam[1] & 0x1FF;
+    u32 y = attribute0 & 0xFF;
+    u32 zoom = ((attribute0 & 0x0300) == 0x0300) ? 1 : 0;
+
+    // Hidden, or out of the screen
+    if (((attribute0 & 0x0300) == 0x0200) || (size >= 12) ||
+        ((y >= 160) && ((y + (obj_height_table[size] << zoom)) <= 256)) ||
+        ((x >= 240) && ((x + (obj_width_table[size] << zoom)) <= 512)))
+      continue;
+
+    checksum += 1 << (size << 1);
+  }
+
+  return checksum;
+}
+
+static void detect_flicker(void)
+{
+  static u32 points_sprites[FLICKER_FRAMES];
+  static u16 points[FLICKER_FRAMES][FLICKER_POINTS];
+  static u32 points_frame[FLICKER_FRAMES];
+  static u32 points_scroll[FLICKER_FRAMES];
+  static u32 flicker_count = 0, calm_count = 0;
+  u16 *current, *before[3];
+  u32 sprites_before[3];
+  u32 sprites = sprites_checksum();
+  u32 before_count = 0;
+  u32 scroll = text_scroll_checksum();
+  u32 is_scrolling = 0;
+  u32 is_sprite = 0;
+  u32 x, y, i, count = 0;
+
+  // Find the last three frames drawn of alternate kinds: other, same, other
+  for (i = 1; (i < FLICKER_FRAMES) && (before_count < 3); i++)
+  {
+    u32 frame = emulated_frame - i;
+
+    if ((points_frame[frame % FLICKER_FRAMES] == frame) && ((i & 1) != (before_count & 1)))
+    {
+      // The last frame of this kind should have the same scroll
+      if ((before_count == 1) && (points_scroll[frame % FLICKER_FRAMES] != scroll))
+        is_scrolling = 1;
+
+      sprites_before[before_count] = points_sprites[frame % FLICKER_FRAMES];
+      before[before_count++] = points[frame % FLICKER_FRAMES];
+    }
+  }
+
+  current = points[emulated_frame % FLICKER_FRAMES];
+  points_frame[emulated_frame % FLICKER_FRAMES] = emulated_frame;
+  points_scroll[emulated_frame % FLICKER_FRAMES] = scroll;
+  points_sprites[emulated_frame % FLICKER_FRAMES] = sprites;
+
+  for (y = 0, i = 0; y < FLICKER_ROWS; y++)
+  {
+    u16 *line = screen_texture + (((y * 8) + ((y * 3) & 0x07)) * GBA_LINE_SIZE);
+
+    for (x = 0; x < FLICKER_COLUMNS; x++, i++)
+      current[i] = line[(x * 15) + ((y * 7) % 15)];
+  }
+
+  // Too many frames were skipped, there is nothing to compare with
+  if (before_count < 3)
+    return;
+
+  for (i = 0; i < FLICKER_POINTS; i++)
+  {
+    if ((current[i] == before[1][i]) && (current[i] != before[0][i]) && (before[0][i] == before[2][i]))
+      count++;
+  }
+
+  if ((sprites == sprites_before[1]) && (sprites != sprites_before[0]) && (sprites_before[0] == sprites_before[2]))
+  {
+    // It is not so sure, wait for some more
+    is_sprite = (count < FLICKER_MIN_POINTS) || (is_scrolling != 0);
+    count = FLICKER_MIN_POINTS;
+    is_scrolling = 0;
+  }
+
+  if (count >= FLICKER_MIN_POINTS)
+  {
+    if (is_scrolling != 0)
+      return;
+
+    calm_count = 0;
+    flicker_count += (is_sprite != 0) ? 1 : 2;
+    if (flicker_count >= 8)
+      flicker_found = 1;
+  }
+  else
+  {
+    calm_count++;
+    if (calm_count >= 8)
+    {
+      flicker_count = 0;
+      if (calm_count >= 60)
+        flicker_found = 0;
+    }
+  }
+}
+
+u32 frame_blend_is_active(void)
+{
+  return (option_frame_blend == 1) || ((option_frame_blend == 2) && (flicker_found != 0));
+}
+
+// Frame blending: average this frame with the last one drawn of the other kind, odd or
+// even, like the slow LCD of the GBA did. Some games alternate two images every frame
+// counting on that. Everything is done by the GE. Returns the texture to show.
+
+static u16 *blend_frames(void)
+{
+  static u32 last_frame[2];
+  static u8 last_is_valid[2] = { 0, 0 };
+  u32 kind = emulated_frame & 1;
+  u32 other_kind = kind ^ 1;
+
+  if (option_frame_blend == 2)
+    detect_flicker();
+
+  if (frame_blend_is_active() == 0)
+  {
+    last_is_valid[0] = last_is_valid[1] = 0;
+    return screen_texture;
+  }
+
+  sceGuStart(GU_DIRECT, display_list_blend);
+  sceGuScissor(0, 0, GBA_SCREEN_WIDTH, GBA_SCREEN_HEIGHT);
+  sceGuTexFilter(GU_NEAREST, GU_NEAREST);
+  sceGuDisable(GU_BLEND);
+
+  sceGuDrawBuffer(GU_PSM_5551, (void *)BLEND_MIX_VRAM_OFFSET, GBA_LINE_SIZE);
+  draw_gba_texture(screen_texture);
+
+  // After a pause, the other frame is too old
+  if ((last_is_valid[other_kind] != 0) && ((emulated_frame - last_frame[other_kind]) <= (FRAME_BLEND_MAX_AGE * 3)))
+  {
+    sceGuEnable(GU_BLEND);
+    // With 80 in both, the sum is one level brighter in some colors
+    sceGuBlendFunc(GU_ADD, GU_FIX, GU_FIX, 0x00808080u, 0x007F7F7Fu);
+    draw_gba_texture((u16 *)(0x4000000 + BLEND_LAST_VRAM_OFFSET + (other_kind * BLEND_SIZE)));
+    sceGuDisable(GU_BLEND);
+    sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
+  }
+
+  // Keep this frame for the next ones
+  sceGuDrawBuffer(GU_PSM_5551, (void *)(BLEND_LAST_VRAM_OFFSET + (kind * BLEND_SIZE)), GBA_LINE_SIZE);
+  draw_gba_texture(screen_texture);
+
+  sceGuDrawBuffer(GU_PSM_5551, draw_frame, PSP_LINE_SIZE);
+  sceGuScissor(0, 0, PSP_SCREEN_WIDTH, PSP_SCREEN_HEIGHT);
+  if (option_screen_filter != FILTER_NEAREST)
+    sceGuTexFilter(GU_LINEAR, GU_LINEAR);
+
+  sceGuFinish();
+
+  last_is_valid[kind] = 1;
+  last_frame[kind] = emulated_frame;
+  return blend_mix_texture;
 }
 
 static void bitbilt_gu(void)
 {
-  if (option_screen_filter == FILTER_SHARP_BILINEAR)
+  u16 *source_texture;
+
+  finish_screen();
+
+  // Drain the CPU write buffer: the last scanlines must be visible to the GE.
+  sceKernelDcacheWritebackRange(screen_texture,
+    GBA_SCREEN_HEIGHT * GBA_LINE_SIZE * sizeof(u16));
+
+  source_texture = blend_frames();
+
+  if (option_screen_filter >= FILTER_SHARP_BILINEAR)
   {
     u32 i;
+    // Smooth: the first pass is filtered too, like a bicubic
+    const u32 pass1_filter = (option_screen_filter == FILTER_SMOOTH) ? GU_LINEAR : GU_NEAREST;
     Vertex *v, *vp;
 
     // Two-pass GPU Sharp Bilinear:
@@ -4069,16 +5405,13 @@ static void bitbilt_gu(void)
     // handled by the normal GU_DIRECT dispatch path.  Using a pre-built GU_CALL list
     // for a render-to-texture pass is non-standard on PSP and caused double-image
     // artifacts; every PSP render-to-texture example uses a dedicated GU_DIRECT submission.
-    sceKernelDcacheWritebackRange(screen_texture,
-      GBA_SCREEN_HEIGHT * GBA_LINE_SIZE * sizeof(u16));
-
     // Pass 1: GE nearest-neighbor upscale screen_texture → scale2x_buffer.
-    sceGuStart(GU_DIRECT, display_list);
+    sceGuStart(GU_DIRECT, display_list_pass1);
     sceGuDrawBuffer(GU_PSM_5551, (void *)SCALE2X_VRAM_OFFSET, SCALE2X_LINE_SIZE);
     sceGuScissor(0, 0, SCALE2X_W, SCALE2X_H);
     sceGuTexMode(GU_PSM_5551, 0, 0, GU_FALSE);
-    sceGuTexImage(0, 256, 256, GBA_LINE_SIZE, screen_texture);
-    sceGuTexFilter(GU_NEAREST, GU_NEAREST);
+    sceGuTexImage(0, 256, 256, GBA_LINE_SIZE, source_texture);
+    sceGuTexFilter(pass1_filter, pass1_filter);
     sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGBA);
     sceGuDisable(GU_BLEND);
     sceGuEnable(GU_TEXTURE_2D);
@@ -4105,7 +5438,6 @@ static void bitbilt_gu(void)
                      VERTEX_COUNT, 0, v);
     }
     sceGuFinish();
-    sceGuSync(0, GU_SYNC_FINISH);
 
     // Pass 2: bilinear render scale2x_buffer → framebuffer.
     sceGuStart(GU_DIRECT, display_list);
@@ -4117,33 +5449,27 @@ static void bitbilt_gu(void)
     sceGuTexFlush();
     sceGuCallList(display_list_s2x);
     sceGuFinish();
-    sceGuSync(0, GU_SYNC_FINISH);
   }
   else
   {
     // Native path: GPU scales 240×160 screen_texture directly to display.
-    // Same write-buffer drain as above: the SYNC inside this call ensures
-    // the GBA renderer's last scanline writes are visible to the GE.
-    sceKernelDcacheWritebackRange(screen_texture,
-      GBA_SCREEN_HEIGHT * GBA_LINE_SIZE * sizeof(u16));
-
     sceGuStart(GU_DIRECT, display_list);
-    if (gpu_tex_is_2x) {
-      sceGuTexImage(0, 256, 256, GBA_LINE_SIZE, screen_texture);
+    if (gpu_tex_is_2x || source_texture != screen_texture) {
+      sceGuTexImage(0, 256, 256, GBA_LINE_SIZE, source_texture);
       gpu_tex_is_2x = 0;
     }
     sceGuTexFlush();
     sceGuCallList(display_list_0);
+    // The volume icon is drawn from screen_texture, leave it selected
+    if (source_texture != screen_texture)
+      sceGuTexImage(0, 256, 256, GBA_LINE_SIZE, screen_texture);
     sceGuFinish();
-    sceGuSync(0, GU_SYNC_FINISH);
   }
 
   // Grid overlay: draw darkened strips in PSP screen space via GPU multiply blend.
-  // Must run after sceGuSync so the framebuffer has the full game image.
   apply_grid_overlay_gu();
 
-  // Overlay borders (PNG overlay) — drawn last so they cover the grid at the edges.
-  render_overlay();
+  screen_is_drawing = 1;
 }
 
 // 4:3 display list - fits GBA image into PSP screen with correct 4:3 proportions
@@ -4275,6 +5601,73 @@ static void generate_display_list_stretch(void)
 }
 
 
+// A copy of a screen without the color options that it was drawn with: colors that give
+// the same ones with these options. NULL if there is not enough memory.
+
+u16 *copy_screen_without_color_options(const u16 *screen)
+{
+  u16 *original = (u16 *)malloc(32768 * sizeof(u16));
+  u16 *copy = (u16 *)malloc(GBA_SCREEN_SIZE);
+  s32 i;
+
+  if ((original == NULL) || (copy == NULL))
+  {
+    free(original);
+    free(copy);
+    return NULL;
+  }
+
+  for (i = 0; i < 32768; i++)
+    original[i] = i;
+
+  for (i = 32767; i >= 0; i--)
+    original[apply_color_options(i) & 0x7FFF] = i;
+
+  for (i = 0; i < (GBA_SCREEN_WIDTH * GBA_SCREEN_HEIGHT); i++)
+    copy[i] = original[screen[i] & 0x7FFF];
+
+  free(original);
+  return copy;
+}
+
+// Draw a screen as the game would do it with the options of now. Without a preview it
+// stays in the draw buffer. With it, the center goes there, pixel by pixel.
+
+void draw_screen_with_options(const u16 *screen, u16 *preview)
+{
+  const u32 filter = (option_screen_filter >= FILTER_SHARP_BILINEAR) ? GU_LINEAR : option_screen_filter;
+  u32 x, y;
+
+  finish_screen();
+
+  for (y = 0; y < GBA_SCREEN_HEIGHT; y++)
+  {
+    for (x = 0; x < GBA_SCREEN_WIDTH; x++)
+      screen_texture[(y * GBA_LINE_SIZE) + x] = apply_color_options(*screen++);
+  }
+
+  set_gba_resolution();
+
+  sceGuStart(GU_DIRECT, display_list);
+  sceGuTexFilter(filter, filter);
+  sceGuFinish();
+  sceGuSync(0, GU_SYNC_FINISH);
+
+  update_screen();
+  finish_screen();
+
+  if (preview == NULL)
+    return;
+
+  for (y = 0; y < GBA_SCREEN_HEIGHT; y++)
+  {
+    memcpy(preview, psp_vram_addr(draw_frame, (PSP_SCREEN_WIDTH - GBA_SCREEN_WIDTH) / 2, y + ((PSP_SCREEN_HEIGHT - GBA_SCREEN_HEIGHT) / 2)),
+     GBA_SCREEN_WIDTH * sizeof(u16));
+    preview += GBA_SCREEN_WIDTH;
+  }
+}
+
+
 #define NORMAL_BLEND(c0, c1) ((c0 & c1) + (((c0 ^ c1) & 0x7bde) >> 1))
 
 static void bitbilt_sw(void)
@@ -4322,6 +5715,12 @@ static void bitbilt_sw(void)
     d0 += (GBA_LINE_SIZE * 2);
   }
   
+  cur_disp_dx = 60;
+  cur_disp_dy = 16;
+  cur_disp_dw = 360;
+  cur_disp_dh = 240;
+  apply_grid_overlay_gu();
+
   // Apply overlay after software rendering is complete
   render_overlay();
 }
@@ -4338,7 +5737,7 @@ void video_resolution_small(void)
   // Map filter option to GU value (GU_NEAREST=0, GU_LINEAR=1).
   // Sharp Bilinear: CPU does 2× pixel double; GU applies bilinear for the 320→272 step.
   // Nearest/Bilinear: pass directly to GU.
-  u32 gu_filter = (option_screen_filter == FILTER_SHARP_BILINEAR) ? GU_LINEAR : option_screen_filter;
+  u32 gu_filter = (option_screen_filter >= FILTER_SHARP_BILINEAR) ? GU_LINEAR : option_screen_filter;
 
   // Clear BOTH PSP framebuffers before returning to gameplay. Without this,
   // the framebuffer that was last displaying the game-selection menu retains
@@ -4422,6 +5821,8 @@ void set_gba_resolution(void)
 
 void clear_screen(u32 color)
 {
+  finish_screen();
+
   // Used by GUI Menus
   
   // When screen is cleared, overlay needs to be re-applied
@@ -4701,6 +6102,8 @@ void draw_vline(u16 x, u16 sy, u16 ey, u16 color)
 
 void print_string(const char *str, s16 x, u16 y, u16 fg_color, s16 bg_color)
 {
+  finish_screen();
+
   if (x < 0) x = (PSP_SCREEN_WIDTH - (strlen(str) * FONTWIDTH)) >> 1;
 
   mh_print(str, x, y, fg_color, bg_color, (u16 *)((u32)draw_frame | 0x44000000), PSP_LINE_SIZE);
@@ -4715,6 +6118,8 @@ void print_string_ext(const char *str, s16 x, u16 y, u16 fg_color, s16 bg_color,
 
 void print_string_gbk(const char *str, s16 x, u16 y, u16 fg_color, s16 bg_color)
 {
+  finish_screen();
+
   if (x < 0) x = (PSP_SCREEN_WIDTH - (strlen(str) * FONTWIDTH)) >> 1;
 
   ch_print(str, x, y, fg_color, bg_color, (u16 *)((u32)draw_frame | 0x44000000), PSP_LINE_SIZE);

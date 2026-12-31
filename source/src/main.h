@@ -28,49 +28,19 @@
 #define SCALED_X15_SW 2
 #define SCALED_USER   3
 
+#define SCREEN_MAG_FULL 170 // the whole height of the PSP screen
+
 // video filter type
 #define FILTER_NEAREST        0
 #define FILTER_BILINEAR       1
 #define FILTER_SHARP_BILINEAR 2   // GPU 2x nearest upscale into buffer + GPU bilinear to screen
-
-// color correction modes
-#define COLOR_CORRECTION_OFF      0
-#define COLOR_CORRECTION_GPSP     1
-#define COLOR_CORRECTION_RETRO    2
-#define COLOR_CORRECTION_AGS101   3
-#define COLOR_CORRECTION_LCD_DIM  4
-#define COLOR_CORRECTION_COUNT    5
-
-// brightness adjustment (0=darkest, 4=normal, 8=brightest)
-#define BRIGHTNESS_MIN     0
-#define BRIGHTNESS_DEFAULT 4
-#define BRIGHTNESS_MAX     8
-
-// contrast adjustment (0=flat, 4=normal, 8=high contrast)
-#define CONTRAST_MIN     0
-#define CONTRAST_DEFAULT 4
-#define CONTRAST_MAX     8
-
-// saturation adjustment (0=grayscale, 8=normal, 16=vivid)
-#define SATURATION_MIN     0
-#define SATURATION_DEFAULT 8
-#define SATURATION_MAX     16
+#define FILTER_SMOOTH         3   // The same with a filtered first pass, softer
+#define FILTER_COUNT          4
 
 // grid filter (0=off, 1=subtle horizontal, 2=full GBA grid)
 #define GRID_MIN     0
 #define GRID_DEFAULT 0
-#define GRID_MAX     2
-
-// per-channel RGB gain (0-8, 4=neutral/1.0x, 0=black, 8=2x)
-#define COLOR_RGB_MIN     0
-#define COLOR_RGB_DEFAULT 4
-#define COLOR_RGB_MAX     8
-
-// color temperature (0=warm/amber, 8=neutral, 16=cool/blue)
-#define COLORTEMP_MIN     0
-#define COLORTEMP_DEFAULT 8
-#define COLORTEMP_MAX     16
-#define COLORTEMP_STEP    8   // per-step shift in 8-bit space (±64 max ≈ ±25% range)
+#define GRID_MAX     3 // 0 = off, then from soft to strong
 
 // frameskip type
 #define FRAMESKIP_AUTO   0   // reactive only (vblank counter)
@@ -83,6 +53,8 @@
 #define PSP_CLOCK_266 1
 #define PSP_CLOCK_300 2
 #define PSP_CLOCK_333 3
+// Only what each frame needs, see update_auto_clock()
+#define PSP_CLOCK_AUTO 4
 
 #define CONFIRMATION_NONE  0
 #define CONFIRMATION_CONT  1
@@ -120,15 +92,12 @@ extern u32 sleep_flag;
 
 extern u32 synchronize_flag;
 extern u32 psp_fps_debug;
-extern u32 option_color_correction;
-extern u32 option_brightness;
-extern u32 option_contrast;
-extern u32 option_saturation;
-extern u32 option_colortemp;
+
+// A line of text at the bottom of the screen, for some frames
+void show_game_notice(const char *text, u32 frames);
 extern u32 option_grid;
-extern u32 option_color_r;
-extern u32 option_color_g;
-extern u32 option_color_b;
+extern u32 option_frame_blend;
+extern u32 emulated_frame;
 extern u32 option_button_mapping;
 extern u32 option_resume_on_boot;
 extern u32 option_auto_save_state;

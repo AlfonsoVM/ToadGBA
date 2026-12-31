@@ -37,6 +37,7 @@ void add_recent_game(const char *game_path);
 
 s32 load_game_config_file(void);
 s32 load_config_file(void);
+void load_picture_config_file(void);
 s32 save_config_file(void);
 
 s32 load_dir_cfg(char *file_name);
@@ -47,6 +48,14 @@ void action_loadstate(void);
 void action_savestate(void);
 
 void init_overlays_at_boot(void);
+void create_cover_folder(void);
+
+// What is seen while a game is being loaded. The game can be a path or a file of the
+// current directory.
+void show_loading_screen(const char *game);
+void draw_loading_progress(u32 done, u32 total);
+void free_loading_screen(void);
+
 void load_recent_games(void);
 
 

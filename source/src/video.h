@@ -66,9 +66,16 @@
 #define X_POS_CENTER  (-1)
 
 
+// Oldest frame of the other kind to blend with, before skipping a frame to get a new one
+#define FRAME_BLEND_MAX_AGE 3
+
+u32 frame_blend_is_active(void);
 void update_scanline(void);
+void render_pending_lines(void);
+extern u32 pending_lines;
 extern void (*update_screen)(void);
 
+void finish_screen(void);
 void flip_screen(u32 vsync);
 
 // Overlay rendering functions
@@ -86,7 +93,6 @@ void apply_overlay_borders(void);
 
 void init_video(int devkit_version);
 void video_term(void);
-void rebuild_combined_lut(void);
 void force_screen_refresh(void);
 
 void print_string(const char *str, s16 x, u16 y, u16 fg_color, s16 bg_color);
@@ -100,10 +106,11 @@ void clear_texture(u16 color);
 
 void blit_to_screen(u16 *src, u16 w, u16 h, u16 dest_x, u16 dest_y);
 u16 *copy_screen(void);
+u16 *copy_screen_without_color_options(const u16 *screen);
+void draw_screen_with_options(const u16 *screen, u16 *preview);
 
 extern int overlay_needs_update;
 extern int overlay_loaded;
-extern u32 fast_path_enabled;
 
 extern s32 affine_reference_x[2];
 extern s32 affine_reference_y[2];
@@ -121,6 +128,8 @@ typedef struct
   tile_render_function color16_render_transparent;
   tile_render_function color32_render_base;
   tile_render_function color32_render_transparent;
+  tile_render_function direct_render_transparent;
+  tile_render_function direct_add_render_transparent;
 } TileLayerRenderStruct;
 
 typedef struct

@@ -219,19 +219,23 @@ void gbc_sound_tone_control_low(u8 channel, u32 value)
   gs->length_ticks = 64 - (value & 0x3F);
   gs->sample_data = square_pattern_duty[(value >> 6) & 0x03];
 
+  // An envelope that had stopped starts again from the beginning
+  if ((gs->envelope_ticks == 0) || (gs->envelope_volume == ((gs->envelope_direction != 0) ? 15 : 0)))
+    gs->envelope_ticks = envelope_ticks;
+
   gs->envelope_status = (envelope_ticks != 0);
   gs->envelope_direction = (value >> 11) & 0x01;
 
   gs->envelope_initial_volume = envelope_volume;
   gs->envelope_initial_ticks  = envelope_ticks;
 
-  // No Sound
-  if (envelope_volume == 0)
-    gs->envelope_volume = 0;
-
   // No Envelope
   if (envelope_ticks == 0)
     gs->envelope_ticks = 0;
+
+  // This turns the channel off until it is started again
+  if ((value & 0xF800) == 0)
+    gs->active_flag = 0;
 
   gbc_sound_update = 1;
 }
@@ -248,11 +252,22 @@ void gbc_sound_tone_control_high(u8 channel, u32 value)
 
   if ((value & 0x8000) != 0)
   {
-    gs->active_flag = 1;
+    gs->active_flag = (gs->envelope_initial_volume | gs->envelope_direction) != 0;
     gs->sample_index -= FLOAT_TO_FP08_24(1.0 / 12.0);
     gs->envelope_ticks  = gs->envelope_initial_ticks;
     gs->envelope_volume = gs->envelope_initial_volume;
-    gs->sweep_ticks = gs->sweep_initial_ticks;
+
+    if (gs->length_ticks == 0)
+      gs->length_ticks = 64;
+
+    if (channel == 0)
+    {
+      gs->sweep_ticks = gs->sweep_initial_ticks;
+
+      // It does not start if the first step of the sweep is already out of range
+      if ((gs->sweep_shift != 0) && (gs->sweep_direction == 0) && ((rate + (rate >> gs->sweep_shift)) > 2047))
+        gs->active_flag = 0;
+    }
   }
 
   gbc_sound_update = 1;
@@ -265,12 +280,15 @@ void gbc_sound_tone_control_sweep(u32 value)
   u32 sweep_shift = value & 0x07;
   u32 sweep_ticks = ((value >> 4) & 0x07) << 1;
 
-  gs->sweep_status = (sweep_shift != 0) && (sweep_ticks != 0);
+  gs->sweep_status = (sweep_ticks != 0);
 
   gs->sweep_shift = sweep_shift;
   gs->sweep_direction = (value >> 3) & 0x01;
 
   gs->sweep_initial_ticks = sweep_ticks;
+
+  if (gs->sweep_ticks == 0)
+    gs->sweep_ticks = sweep_ticks;
 
   gbc_sound_update = 1;
 }
@@ -283,6 +301,10 @@ void gbc_sound_wave_control(u32 value)
   wave_type = (value >> 5) & 0x01;
 
   master_enable = (value >> 7) & 0x01;
+
+  // It stays off until it is started again
+  if (master_enable == 0)
+    gbc_sound_channel[2].active_flag = 0;
 
   gbc_sound_update = 1;
 }
@@ -314,7 +336,10 @@ void gbc_sound_tone_control_high_wave(u32 value)
   if ((value & 0x8000) != 0)
   {
     gs->sample_index = 0;
-    gs->active_flag = 1;
+    gs->active_flag = master_enable;
+
+    if (gs->length_ticks == 0)
+      gs->length_ticks = 256;
   }
 
   gbc_sound_update = 1;
@@ -350,9 +375,12 @@ void gbc_sound_noise_control(u32 value)
     noise_index = 0;
 
     gs->sample_index = 0;
-    gs->active_flag = 1;
+    gs->active_flag = (gs->envelope_initial_volume | gs->envelope_direction) != 0;
     gs->envelope_ticks = gs->envelope_initial_ticks;
     gs->envelope_volume = gs->envelope_initial_volume;
+
+    if (gs->length_ticks == 0)
+      gs->length_ticks = 64;
   }
 
   gbc_sound_update = 1;
@@ -397,12 +425,32 @@ void sound_control_x(u32 value)
   {
     sound_on = 1;
   }
-  else
+  else if (sound_on != 0)
   {
-    gbc_sound_channel[0].active_flag = 0;
-    gbc_sound_channel[1].active_flag = 0;
-    gbc_sound_channel[2].active_flag = 0;
-    gbc_sound_channel[3].active_flag = 0;
+    u32 i;
+
+    // It clears all the registers of the channels, and the volumes
+    gbc_sound_tone_control_sweep(0);
+    gbc_sound_tone_control_low(0, 0);
+    gbc_sound_tone_control_high(0, 0);
+    gbc_sound_tone_control_low(1, 0);
+    gbc_sound_tone_control_high(1, 0);
+    gbc_sound_wave_control(0);
+    gbc_sound_tone_control_low_wave(0);
+    gbc_sound_tone_control_high_wave(0);
+    gbc_sound_tone_control_low(3, 0);
+    gbc_sound_noise_control(0);
+    sound_control_low(0);
+
+    gbc_sound_master_volume = 0;
+    direct_sound_channel[0].volume = DIRECT_SOUND_VOLUME_50;
+    direct_sound_channel[1].volume = DIRECT_SOUND_VOLUME_50;
+
+    for (i = 0x60; i < 0x82; i += 2)
+      ADDRESS16(io_registers, i) = 0;
+
+    ADDRESS16(io_registers, 0x82) &= 0xFF00;
+
     sound_on = 0;
   }
 }
@@ -476,9 +524,9 @@ static u32 buffer_length(u32 top, u32 base, u32 length)
 
 
 // Unqueue 1 sample from the base of the DS FIFO and place it on the audio
-// buffer for as many samples as necessary. If the DS FIFO is 16 bytes or
-// smaller and if DMA is enabled for the sound channel initiate a DMA transfer
-// to the DS FIFO.
+// buffer for as many samples as necessary. If the DS FIFO is running low and
+// if DMA is enabled for the sound channel initiate a DMA transfer to the DS
+// FIFO first.
 
 #define RENDER_SAMPLE_NULL()                                                  \
 
@@ -524,6 +572,19 @@ void sound_timer(FIXED08_24 frequency_step, u8 channel)
     return;
   }
 
+  // The hardware requests data when fewer than 4 of the 8 words are left in the
+  // FIFO, not counting the one being played: that is, with 15 bytes or less at the
+  // start of a sample. Requesting it earlier makes the DMA read past the end of the
+  // buffers of games that restart it on time, playing whatever is in there.
+  if (buffer_length(ds->fifo_top, ds->fifo_base, 32) <= 15)
+  {
+    if (dma[1].direct_sound_channel == channel)
+      dma_transfer(dma + 1);
+
+    if (dma[2].direct_sound_channel == channel)
+      dma_transfer(dma + 2);
+  }
+
   FIXED08_24 fifo_fractional = ds->fifo_fractional;
   u32 fifo_base = ds->fifo_base;
   u32 buffer_index = ds->buffer_index;
@@ -532,8 +593,12 @@ void sound_timer(FIXED08_24 frequency_step, u8 channel)
 
   current_sample = ds->fifo[fifo_base] << 4;
 
-  ds->fifo[fifo_base] = 0;
-  fifo_base = (fifo_base + 1) & 31;  // Use mask instead of modulo
+  // An empty FIFO plays silence, and must not run past fifo_top
+  if (fifo_base != ds->fifo_top)
+  {
+    ds->fifo[fifo_base] = 0;
+    fifo_base = (fifo_base + 1) & 31;  // Use mask instead of modulo
+  }
 
 #ifdef FAST_AUDIO_MODE
   // Skip interpolation in fast mode - just use current sample
@@ -577,15 +642,6 @@ void sound_timer(FIXED08_24 frequency_step, u8 channel)
   ds->buffer_index = buffer_index;
   ds->fifo_base = fifo_base;
   ds->fifo_fractional = fifo_fractional - U32_TO_FP08_24(1);
-
-  if (buffer_length(ds->fifo_top, ds->fifo_base, 32) <= 16)
-  {
-    if (dma[1].direct_sound_channel == channel)
-      dma_transfer(dma + 1);
-
-    if (dma[2].direct_sound_channel == channel)
-      dma_transfer(dma + 2);
-  }
 }
 
 
@@ -611,13 +667,21 @@ void sound_timer(FIXED08_24 frequency_step, u8 channel)
     if (sweep_ticks == 0)                                                     \
     {                                                                         \
       u32 rate = gs->rate;                                                    \
+      u32 next_rate = rate + (rate >> gs->sweep_shift);                       \
                                                                               \
-      if (gs->sweep_direction != 0)                                           \
-        rate = rate - (rate >> gs->sweep_shift);                              \
-      else                                                                    \
-        rate = rate + (rate >> gs->sweep_shift);                              \
+      if (gs->sweep_shift != 0)                                               \
+      {                                                                       \
+        if (gs->sweep_direction != 0)                                         \
+          rate = rate - (rate >> gs->sweep_shift);                            \
+        else                                                                  \
+        {                                                                     \
+          /* The step after this one is checked too */                        \
+          rate = next_rate;                                                   \
+          next_rate = rate + (rate >> gs->sweep_shift);                       \
+        }                                                                     \
+      }                                                                       \
                                                                               \
-      if (rate > 2047)                                                        \
+      if ((gs->sweep_direction == 0) && (next_rate > 2047))                   \
       {                                                                       \
         gs->active_flag = 0;                                                  \
         break;                                                                \
@@ -746,7 +810,8 @@ void sound_timer(FIXED08_24 frequency_step, u8 channel)
                                                                               \
     if (sample_index > 0x00FFFFFF)                                            \
     {                                                                         \
-      noise_index = (noise_index + 1) & GBC_NOISE_MASK_##noise_type;          \
+      /* The highest ones move more than one step in each sample */           \
+      noise_index = (noise_index + FP08_24_TO_U32(sample_index)) & GBC_NOISE_MASK_##noise_type; \
       sample_index = FP08_24_FRACTIONAL_PART(sample_index);                   \
     }                                                                         \
                                                                               \
@@ -1229,7 +1294,7 @@ void reset_sound(void)
   gbc_sound_wave_update = 0;
   wave_type = 0;
   wave_bank = 0;
-  wave_bank_user = 0x00;
+  wave_bank_user = 0x10;
   wave_volume = 0;
   memset(wave_ram_data, 0x88, sizeof(wave_ram_data));
   memset(wave_samples,  0x00, sizeof(wave_samples));

@@ -72,15 +72,46 @@ typedef enum
   CURSOR_BACK,
   CURSOR_EXIT,
   CURSOR_DEFAULT,
+  CURSOR_FAVORITE,
   CURSOR_NONE
 } GUI_ACTION_TYPE;
 
+
+// The order is the one of the menu
+typedef enum
+{
+  SHORTCUT_FAST_FORWARD,
+  SHORTCUT_FPS,
+  SHORTCUT_LOAD_STATE,
+  SHORTCUT_SAVE_STATE,
+  SHORTCUT_MENU,
+  SHORTCUT_NONE,
+  SHORTCUTS
+} SHORTCUT;
+
+extern u32 option_shortcuts;
+extern u32 option_shortcut_triangle;
+extern u32 option_shortcut_square;
 
 extern u32 gamepad_config_map[16];
 
 extern u32 enable_tilt_sensor;
 extern u32 tilt_sensorX;
 extern u32 tilt_sensorY;
+
+// Sensors connected to the GPIO port of the cartridge
+enum
+{
+  GPIO_SENSOR_NONE,
+  GPIO_SENSOR_GYRO,  // WarioWare Twisted
+  GPIO_SENSOR_SOLAR  // Boktai
+};
+
+#define SOLAR_LEVELS 11
+
+extern u32 gpio_sensor;
+extern u32 gyro_sensor;
+extern u32 solar_sensor_level;
 
 void init_input(void);
 void init_input_kernel(void);

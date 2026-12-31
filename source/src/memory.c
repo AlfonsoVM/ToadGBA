@@ -103,7 +103,8 @@ void set_compatibility_mode(u32 mode) {
 
 // GBA memory areas.
 
-u16 palette_ram   [  0x200]; // Palette RAM             (05000000h)      1 KiB
+// The renderers replace bits of the address of a color, so the palette has to be aligned
+u16 __attribute__((aligned(64))) palette_ram[0x200]; // Palette RAM             (05000000h)      1 KiB
 u16 oam_ram       [  0x200]; // Object Attribute Memory (07000000h)      1 KiB
 u16 io_registers  [  0x400]; // I/O Registers           (04000000h)      1 KiB + 1KiB (io_readable)
 u8  ewram         [0x40000]; // External Working RAM    (02000000h)    256 KiB
@@ -125,6 +126,7 @@ u16 vram_metadata [0x18000]; // Video RAM code metadata                192 KiB
                              // Total                                  768 KiB
 
 u32 bios_read_protect;
+static u8 bios_is_free = 0;
 
 u32 iwram_control;
 u8 *io_readable = (u8 *)io_registers + 0x400;
@@ -163,6 +165,7 @@ const ALIGN_DATA s32 dma_addr_control[4] = { 2, -2, 0, 2 };
 // Keeps us knowing how much we have left.
 u8 *gamepak_rom;
 u32 gamepak_size;
+static u32 gamepak_file_size;   // rounded up to pages, without the part that the file lacks
 
 // Picks a page to evict
 u32 page_time = 0;
@@ -190,6 +193,7 @@ SceUID gamepak_file_large = -1;
 
 // If OAM is written to:
 u32 oam_update = 1;
+u32 palette_update = 1; // set to non-zero by every write to palette_ram
 
 
 // RTC
@@ -324,6 +328,10 @@ u32 eeprom_address_length;
 u32 eeprom_address = 0;
 u32 eeprom_counter = 0;
 u8 ALIGN_DATA eeprom_buffer[8];
+static u32 eeprom_in_use = 0;
+static u32 backup_has_no_sram = 0;
+static u32 flash_commands_seen = 0;
+static u32 flash_is_sram = 0;
 
 
 // SIO
@@ -355,11 +363,12 @@ static u32 evict_gamepak_page(void);
 
 char backup_id[16];
 static void load_backup_id(void);
+static void detect_eeprom_size(u32 length);
 
 char backup_filename[MAX_FILE];
 static u32 save_backup(char *name);
 
-static u32 encode_bcd(u8 value);
+static u32 encode_bcd(u32 value);
 
 #define SAVESTATE_SIZE  0x80000 // 512K Byte (524288 Byte)
 u8 *write_mem_ptr;
@@ -1095,6 +1104,7 @@ static CPU_ALERT_TYPE write32_io_registers(u32 address, u32 value)
 static CPU_ALERT_TYPE write8_palette_ram(u32 address, u32 value)
 {
   ADDRESS16(palette_ram, address & 0x3Fe) = value | (value << 8);
+  palette_update = 1;
 
   return CPU_ALERT_NONE;
 }
@@ -1102,6 +1112,7 @@ static CPU_ALERT_TYPE write8_palette_ram(u32 address, u32 value)
 static CPU_ALERT_TYPE write16_palette_ram(u32 address, u32 value)
 {
   ADDRESS16(palette_ram, address & 0x3Fe) = value;
+  palette_update = 1;
 
   return CPU_ALERT_NONE;
 }
@@ -1109,6 +1120,7 @@ static CPU_ALERT_TYPE write16_palette_ram(u32 address, u32 value)
 static CPU_ALERT_TYPE write32_palette_ram(u32 address, u32 value)
 {
   ADDRESS32(palette_ram, address & 0x3FC) = value;
+  palette_update = 1;
 
   return CPU_ALERT_NONE;
 }
@@ -1509,8 +1521,8 @@ static void waitstate_control(u32 value)
       dma3->length_type = (value >> 10) & 0x01;                               \
       dma3->length = (length == 0) ? 0x10000 : length;                        \
                                                                               \
-      if (((dma3->dest_address >> 24) == 0x0D) && (length == 17))             \
-        eeprom_size = EEPROM_8_KBYTE;                                         \
+      if ((dma3->dest_address >> 24) == 0x0D)                                 \
+        detect_eeprom_size(length);                                           \
                                                                               \
       if (dma3->start_type == DMA_START_IMMEDIATELY)                          \
         return dma_transfer(dma + 3);                                         \
@@ -1598,7 +1610,10 @@ CPU_ALERT_TYPE write_io_register16(u32 address, u32 value)
         obj_address = 0x14000;
 
       if (bg_mode != (dispcnt & 0x07))
+      {
+        render_pending_lines();
         oam_update = 1;
+      }
 
       if ((((dispcnt ^ value) & 0x80) != 0) && ((value & 0x80) == 0))
       {
@@ -1672,76 +1687,113 @@ CPU_ALERT_TYPE write_io_register16(u32 address, u32 value)
       ADDRESS32(io_registers, 0x3C) = value;
       break;
 
+    // All of these can not be written while the sound is off. The bit that starts a channel
+    // is not kept: writing the other byte of the register would start it again.
+
     // Sound 1 control sweep
     case 0x60:
-      gbc_sound_tone_control_sweep(value);
-      ADDRESS16(io_registers, 0x60) = value;
+      if (sound_on != 0)
+      {
+        gbc_sound_tone_control_sweep(value);
+        ADDRESS16(io_registers, 0x60) = value;
+      }
       break;
 
     // Sound 1 control duty/length/envelope
     case 0x62:
-      gbc_sound_tone_control_low(0, value);
-      ADDRESS16(io_registers, 0x62) = value;
+      if (sound_on != 0)
+      {
+        gbc_sound_tone_control_low(0, value);
+        ADDRESS16(io_registers, 0x62) = value;
+      }
       break;
 
     // Sound 1 control frequency
     case 0x64:
-      gbc_sound_tone_control_high(0, value);
-      ADDRESS16(io_registers, 0x64) = value;
+      if (sound_on != 0)
+      {
+        gbc_sound_tone_control_high(0, value);
+        ADDRESS16(io_registers, 0x64) = value & 0x7FFF;
+      }
       break;
 
     // Sound 2 control duty/length/envelope
     case 0x68:
-      gbc_sound_tone_control_low(1, value);
-      ADDRESS16(io_registers, 0x68) = value;
+      if (sound_on != 0)
+      {
+        gbc_sound_tone_control_low(1, value);
+        ADDRESS16(io_registers, 0x68) = value;
+      }
       break;
 
     // Sound 2 control frequency
     case 0x6C:
-      gbc_sound_tone_control_high(1, value);
-      ADDRESS16(io_registers, 0x6C) = value;
+      if (sound_on != 0)
+      {
+        gbc_sound_tone_control_high(1, value);
+        ADDRESS16(io_registers, 0x6C) = value & 0x7FFF;
+      }
       break;
 
     // Sound 3 control wave
     case 0x70:
-      gbc_sound_wave_control(value);
-      ADDRESS16(io_registers, 0x70) = value;
+      if (sound_on != 0)
+      {
+        gbc_sound_wave_control(value);
+        ADDRESS16(io_registers, 0x70) = value;
+      }
       break;
 
     // Sound 3 control length/volume
     case 0x72:
-      gbc_sound_tone_control_low_wave(value);
-      ADDRESS16(io_registers, 0x72) = value;
+      if (sound_on != 0)
+      {
+        gbc_sound_tone_control_low_wave(value);
+        ADDRESS16(io_registers, 0x72) = value;
+      }
       break;
 
     // Sound 3 control frequency
     case 0x74:
-      gbc_sound_tone_control_high_wave(value);
-      ADDRESS16(io_registers, 0x74) = value;
+      if (sound_on != 0)
+      {
+        gbc_sound_tone_control_high_wave(value);
+        ADDRESS16(io_registers, 0x74) = value & 0x7FFF;
+      }
       break;
 
     // Sound 4 control length/envelope
     case 0x78:
-      gbc_sound_tone_control_low(3, value);
-      ADDRESS16(io_registers, 0x78) = value;
+      if (sound_on != 0)
+      {
+        gbc_sound_tone_control_low(3, value);
+        ADDRESS16(io_registers, 0x78) = value;
+      }
       break;
 
     // Sound 4 control frequency
     case 0x7C:
-      gbc_sound_noise_control(value);
-      ADDRESS16(io_registers, 0x7C) = value;
+      if (sound_on != 0)
+      {
+        gbc_sound_noise_control(value);
+        ADDRESS16(io_registers, 0x7C) = value & 0x7FFF;
+      }
       break;
 
     // Sound control L
     case 0x80:
-      sound_control_low(value);
-      ADDRESS16(io_registers, 0x80) = value;
+      if (sound_on != 0)
+      {
+        sound_control_low(value);
+        ADDRESS16(io_registers, 0x80) = value;
+      }
       break;
 
     // Sound control H
     case 0x82:
       sound_control_high(value);
-      ADDRESS16(io_registers, 0x82) = value;
+      // Without the bits that empty the FIFOs, for the same reason
+      ADDRESS16(io_registers, 0x82) = value & 0x770F;
       break;
 
     // Sound control X
@@ -1974,11 +2026,32 @@ CPU_ALERT_TYPE write_io_register32(u32 address, u32 value)
 }
 
 
-// EEPROM is 512 bytes by default; it is autodetecte as 8KB if
-// 14bit address DMAs are made (this is done in the DMA handler).
+// EEPROM is 512 bytes by default. The length of the DMAs (this is called by the DMA
+// handler) tells the size of its addresses: 6 bits with 512 bytes and 14 with 8 KB. The
+// size of the file is not enough, other emulators always save 8 KB.
+
+static void detect_eeprom_size(u32 length)
+{
+  switch (length)
+  {
+    // Read, write
+    case 9:
+    case 73:
+      eeprom_size = EEPROM_512_BYTE;
+      break;
+
+    case 17:
+    case 81:
+      eeprom_size = EEPROM_8_KBYTE;
+      break;
+  }
+}
+
 
 CPU_ALERT_TYPE write_eeprom(u32 address, u32 value)
 {
+  eeprom_in_use = 1;
+
   // ROM is restricted to 8000000h-9FFFeFFh
   // (max.1FFFF00h bytes = 32MB minus 256 bytes)
   if (gamepak_size > 0x1FFFF00)
@@ -2111,10 +2184,27 @@ u32 read_eeprom(void)
 }
 
 
+// Some ROMs that were made for EEPROM are patched to save in SRAM, as flash cartridges
+// needed. They still have the EEPROM identifier, but they never use it, and access the
+// SRAM within the size of an EEPROM. The Classic NES Series (codes that start with F)
+// does the same to detect copies, and must not find any SRAM. The ones with a tilt sensor
+// (codes that start with K) use those addresses for it.
+
+static void check_sram_patch(u32 address)
+{
+  if ((backup_type == BACKUP_EEPROM) && (eeprom_in_use == 0) && (address < 0x2000) &&
+      (enable_tilt_sensor == 0) && (backup_has_no_sram == 0))
+  {
+    backup_type = BACKUP_SRAM;
+  }
+}
+
 u32 read_backup(u32 address)
 {
   address &= 0xFFFF;
   u32 value = 0;
+
+  check_sram_patch(address);
 
   if (backup_type == BACKUP_NONE)
     backup_type = BACKUP_SRAM;
@@ -2179,10 +2269,50 @@ u32 read_backup(u32 address)
   return value & 0xFF;
 }
 
+// Flash ROMs only take data after a command. If a game writes without having ever sent
+// one, it is patched to save in the SRAM of a flash cartridge.
+
+static u32 check_flash_patch(u32 address, u32 value)
+{
+  if ((flash_is_sram == 0) && (flash_commands_seen == 0))
+  {
+    if ((flash_command_position == 0) && (flash_mode == FLASH_BASE_MODE))
+    {
+      // 0xF0 ends any command
+      if (((address != 0x5555) || (value != 0xAA)) && (value != 0xF0))
+        flash_is_sram = 1;
+    }
+    else
+    {
+      // It is a real command, or it comes from a savestate in the middle of one
+      flash_commands_seen = 1;
+    }
+  }
+
+  return flash_is_sram;
+}
+
+// Those with 128 KB choose the bank with bit 11 of what they write to 0x9000000, after
+// writing 0x8000
+
+void write_sram_bank(u32 address, u32 value)
+{
+  value &= 0xFFFF;
+
+  if ((address == 0x9000000) && (backup_type == BACKUP_FLASH) &&
+      (flash_size == FLASH_SIZE_128KB) && (flash_commands_seen == 0) && (value != 0x8000))
+  {
+    flash_is_sram = 1;
+    flash_bank = (value >> 11) & 0x01;
+  }
+}
+
 CPU_ALERT_TYPE write_backup(u32 address, u32 value)
 {
   address &= 0xFFFF;
   value &= 0xFF;
+
+  check_sram_patch(address);
 
   // Tilt Sensor
   if (backup_type == BACKUP_EEPROM)
@@ -2200,6 +2330,14 @@ CPU_ALERT_TYPE write_backup(u32 address, u32 value)
   if (backup_type == BACKUP_NONE)
   {
     backup_type = BACKUP_SRAM;
+  }
+
+  if ((backup_type == BACKUP_FLASH) && (check_flash_patch(address, value) != 0))
+  {
+    backup_update = WRITE_BACKUP_DELAY;
+    gamepak_backup[(flash_bank << 16) + address] = value;
+
+    return CPU_ALERT_NONE;
   }
 
   // gamepak SRAM or Flash ROM
@@ -2328,223 +2466,276 @@ CPU_ALERT_TYPE write_backup(u32 address, u32 value)
 }
 
 
-// RTC code derived from VBA's (due to lack of any real publically available
-// documentation...)
+// The RTC is a Seiko S3511 connected to the GPIO port of the cartridge:
+// Bit 0: SCK, clock. Bit 1: SIO, data. Bit 2: CS, chip select.
+// It reads each bit when the clock goes up, and answers when it goes down.
+// Checked against the behaviour of mGBA.
 
-static u32 encode_bcd(u8 value)
+static u32 rtc_clock = 1;
+static u32 rtc_output = 1;
+static u32 rtc_input = 0;
+static u32 gpio_latch = 0;
+
+static u32 encode_bcd(u32 value)
 {
   return ((value / 10) << 4) | (value % 10);
 }
 
-#define WRITE_RTC_REGISTER(index, _value)                                     \
-  update_address = 0x80000C4 + (index << 1);                                  \
-  rtc_registers[index] = _value;                                              \
-  rtc_page_index = update_address >> 15;                                      \
-  map = memory_map_read[rtc_page_index];                                      \
-                                                                              \
-  if (map == NULL)                                                            \
-    map = load_gamepak_page(rtc_page_index & 0x3FF);                          \
-                                                                              \
-  ADDRESS16(map, update_address & 0x7FFF) = _value;                           \
+// The game only can read the registers when the third one allows it
+static void show_gpio_registers(u8 *rom_page)
+{
+  u32 i;
+
+  for (i = 0; i < 3; i++)
+    ADDRESS16(rom_page, 0xC4 + (i << 1)) = ((rtc_registers[2] & 0x01) != 0) ? rtc_registers[i] : 0;
+}
+
+static void start_rtc_command(void)
+{
+  ScePspDateTime time;
+
+  rtc_bit_count = 0;
+  rtc_data_bytes = 1;
+  rtc_data[0] = 0xFF;
+
+  // All the commands start with 0110, and the last bit is the direction
+  if ((rtc_command & 0xF0) != 0x60)
+  {
+    rtc_command = 0;
+    return;
+  }
+
+  rtc_state = ((rtc_command & 0x01) != 0) ? RTC_OUTPUT_DATA : RTC_INPUT_DATA;
+
+  switch (rtc_command & 0xFE)
+  {
+    case RTC_COMMAND_RESET:
+      rtc_status = 0;
+      break;
+
+    case RTC_COMMAND_WRITE_STATUS:
+      if (rtc_state == RTC_OUTPUT_DATA)
+        rtc_data[0] = rtc_status;
+      break;
+
+    case RTC_COMMAND_OUTPUT_TIME_FULL & 0xFE:
+    case RTC_COMMAND_OUTPUT_TIME & 0xFE:
+    {
+      u32 *data = rtc_data;
+
+      sceRtcGetCurrentClockLocalTime(&time);
+
+      if ((rtc_command & 0xFE) == (RTC_COMMAND_OUTPUT_TIME_FULL & 0xFE))
+      {
+        *data++ = encode_bcd(time.year % 100);
+        *data++ = encode_bcd(time.month);
+        *data++ = encode_bcd(time.day);
+        *data++ = encode_bcd(sceRtcGetDayOfWeek(time.year, time.month, time.day));
+      }
+
+      // Bit 6 of the status: 24 hours
+      *data++ = encode_bcd(((rtc_status & 0x40) != 0) ? time.hour : (time.hour % 12));
+      *data++ = encode_bcd(time.minute);
+      *data++ = encode_bcd(time.second);
+
+      rtc_data_bytes = data - rtc_data;
+      break;
+    }
+  }
+}
+
+static u32 update_rtc(u32 pins, u32 direction)
+{
+  // The pins that the game does not write are the ones of the RTC. SCK and CS stay low.
+  #define SET_RTC_OUTPUT(bit) pins = (pins & direction) | (((bit) << 1) & ~direction)
+
+  SET_RTC_OUTPUT((pins >> 1) & 0x01);
+
+  if ((pins & 0x04) == 0)
+  {
+    rtc_state = RTC_IDLE;
+    rtc_clock = 1;
+    rtc_output = 1;
+    SET_RTC_OUTPUT(1);
+
+    return pins;
+  }
+
+  if (rtc_state == RTC_IDLE)
+  {
+    rtc_state = RTC_COMMAND;
+    rtc_command = 0;
+    rtc_bit_count = 0;
+  }
+
+  switch (rtc_state)
+  {
+    case RTC_COMMAND:
+      SET_RTC_OUTPUT(1);
+
+      if ((pins & 0x01) == 0)
+        rtc_input = (pins >> 1) & 0x01;
+      else if (rtc_clock == 0)
+      {
+        rtc_command |= rtc_input << (7 - rtc_bit_count);
+
+        if (++rtc_bit_count == 8)
+          start_rtc_command();
+      }
+      break;
+
+    case RTC_INPUT_DATA:
+      SET_RTC_OUTPUT(1);
+
+      if ((pins & 0x01) == 0)
+        rtc_input = (pins >> 1) & 0x01;
+      else if (rtc_clock == 0)
+      {
+        if (rtc_bit_count == 0)
+          rtc_data[0] = 0;
+
+        // If the bit changes at the same time as the clock, it is a 0
+        rtc_data[0] |= (rtc_input & (pins >> 1)) << rtc_bit_count;
+
+        if (++rtc_bit_count == 8)
+        {
+          rtc_bit_count = 0;
+
+          if (rtc_command == RTC_COMMAND_WRITE_STATUS)
+            rtc_status = rtc_data[0];
+        }
+      }
+      break;
+
+    case RTC_OUTPUT_DATA:
+      if ((rtc_clock != 0) && ((pins & 0x01) == 0))
+      {
+        rtc_output = (rtc_data[rtc_bit_count >> 3] >> (rtc_bit_count & 0x07)) & 0x01;
+
+        if ((u32)++rtc_bit_count == (rtc_data_bytes << 3))
+          rtc_bit_count = 0;
+      }
+
+      SET_RTC_OUTPUT(rtc_output);
+      break;
+
+    case RTC_DISABLED:
+    case RTC_IDLE:
+      break;
+  }
+
+  rtc_clock = pins & 0x01;
+
+  return pins;
+}
+
+static u32 gpio_sensor_edge = 0;
+static u32 gyro_sensor_bits = 0;
+static u32 solar_sensor_counter = 0;
+
+// Bit 0: start, bit 1: clock, bit 2: data, bit 3: rumble
+static u32 update_gyro_sensor(u32 pins, u32 direction)
+{
+  u32 is_output = (gpio_sensor_edge != 0) && ((pins & 0x02) == 0);
+
+  if ((pins & 0x01) != 0)
+  {
+    gyro_sensor_bits = gyro_sensor;
+    is_output = 1;
+  }
+
+  if (is_output != 0)
+  {
+    pins = (pins & direction) | (((gyro_sensor_bits >> 13) & 0x04) & ~direction);
+    gyro_sensor_bits <<= 1;
+  }
+
+  gpio_sensor_edge = pins & 0x02;
+
+  return pins;
+}
+
+// Bit 0: clock, bit 1: reset, bit 2: the RTC is selected, bit 3: data
+static u32 update_solar_sensor(u32 pins, u32 direction)
+{
+  // How many pulses the sensor takes to answer: fewer when there is more light
+  static const u8 solar_pulses[SOLAR_LEVELS] = { 233, 228, 222, 215, 206, 191, 171, 149, 124, 94, 50 };
+
+  if ((pins & 0x04) != 0)
+    return pins;
+
+  if ((pins & 0x02) != 0)
+  {
+    solar_sensor_counter = 0;
+    gpio_sensor_edge = 1;
+  }
+
+  if (((pins & 0x01) != 0) && (gpio_sensor_edge != 0))
+    solar_sensor_counter++;
+
+  gpio_sensor_edge = (pins & 0x01) == 0;
+
+  if (solar_sensor_counter >= solar_pulses[solar_sensor_level])
+    pins |= 0x08 & ~direction;
+  else
+    pins &= ~0x08 | direction;
+
+  return pins;
+}
 
 CPU_ALERT_TYPE write_rtc(u32 address, u32 value)
 {
-  u32 rtc_page_index;
-  u32 update_address;
-  u8 *map = NULL;
+  u8 *map;
+  u32 pins, direction;
 
-  address &= 0xFF;
-  value &= 0xFFFF;
+  value &= 0x0F;
 
-  switch (address)
+  switch (address & 0xFE)
   {
-    // RTC command
-    // Bit 0: SCHK, perform action
-    // Bit 1: IO, input/output command data
-    // Bit 2: CS, select input/output? If high make I/O write only
+    // Data
     case 0xC4:
-      if (rtc_state == RTC_DISABLED)
-        rtc_state = RTC_IDLE;
-
-      if ((rtc_registers[0] & 0x04) == 0)
-        value = (rtc_registers[0] & 0x02) | (value & ~0x02);
-
-      if ((rtc_registers[2] & 0x01) != 0)
-      {
-        // To begin writing a command 1, 5 must be written to the command
-        // registers.
-        if ((rtc_state == RTC_IDLE) && (rtc_registers[0] == 0x01) && (value == 0x05))
-        {
-          // We're now ready to begin receiving a command.
-          WRITE_RTC_REGISTER(0, value);
-          rtc_state = RTC_COMMAND;
-          rtc_command = 0;
-          rtc_bit_count = 7;
-        }
-        else
-        {
-          WRITE_RTC_REGISTER(0, value);
-          switch (rtc_state)
-          {
-            // Accumulate RTC command by receiving the next bit, and if we
-            // have accumulated enough bits to form a complete command
-            // execute it.
-            case RTC_COMMAND:
-              if ((rtc_registers[0] & 0x01) != 0)
-              {
-                rtc_command |= (((value & 0x02) >> 1) << rtc_bit_count);
-                rtc_bit_count--;
-              }
-
-              // Have we received a full RTC command? If so execute it.
-              if (rtc_bit_count < 0)
-              {
-                switch (rtc_command)
-                {
-                  // Resets RTC
-                  case RTC_COMMAND_RESET:
-                    rtc_state = RTC_IDLE;
-                    memset(rtc_registers, 0, sizeof(rtc_registers));
-                    break;
-
-                  // Sets status of RTC
-                  case RTC_COMMAND_WRITE_STATUS:
-                    rtc_state = RTC_INPUT_DATA;
-                    rtc_data_bytes = 1;
-                    rtc_write_mode = RTC_WRITE_STATUS;
-                    break;
-
-                  // Outputs current status of RTC
-                  case RTC_COMMAND_READ_STATUS:
-                    rtc_state = RTC_OUTPUT_DATA;
-                    rtc_data_bytes = 1;
-                    rtc_data[0] = rtc_status;
-                    break;
-
-                  // Actually outputs the time, all of it
-                  case RTC_COMMAND_OUTPUT_TIME_FULL:
-                  {
-                    ScePspDateTime current_time;
-                    int day_of_week;
-
-                    sceRtcGetCurrentClockLocalTime(&current_time);
-                    day_of_week = sceRtcGetDayOfWeek(current_time.year, current_time.month, current_time.day);
-
-                    if (day_of_week == 0)
-                      day_of_week = 6;
-                    else
-                      day_of_week--;
-
-                    rtc_state = RTC_OUTPUT_DATA;
-                    rtc_data_bytes = 7;
-                    rtc_data[0] = encode_bcd(current_time.year % 100);
-                    rtc_data[1] = encode_bcd(current_time.month);
-                    rtc_data[2] = encode_bcd(current_time.day);
-                    rtc_data[3] = encode_bcd(day_of_week);
-                    rtc_data[4] = encode_bcd(current_time.hour);
-                    rtc_data[5] = encode_bcd(current_time.minute);
-                    rtc_data[6] = encode_bcd(current_time.second);
-                    break;
-                  }
-
-                  // Only outputs the current time of day.
-                  case RTC_COMMAND_OUTPUT_TIME:
-                  {
-                    ScePspDateTime current_time;
-                    sceRtcGetCurrentClockLocalTime(&current_time);
-
-                    rtc_state = RTC_OUTPUT_DATA;
-                    rtc_data_bytes = 3;
-                    rtc_data[0] = encode_bcd(current_time.hour);
-                    rtc_data[1] = encode_bcd(current_time.minute);
-                    rtc_data[2] = encode_bcd(current_time.second);
-                    break;
-                  }
-                }
-                rtc_bit_count = 0;
-              }
-              break;
-
-            // Receive parameters from the game as input to the RTC
-            // for a given command. Read one bit at a time.
-            case RTC_INPUT_DATA:
-              // Bit 1 of parameter A must be high for input
-              if ((rtc_registers[1] & 0x02) != 0)
-              {
-                // Read next bit for input
-                if ((value & 0x01) == 0)
-                {
-                  rtc_data[rtc_bit_count >> 3] |= ((value & 0x01) << (7 - (rtc_bit_count & 0x07)));
-                }
-                else
-                {
-                  rtc_bit_count++;
-
-                  if ((u32)rtc_bit_count == (rtc_data_bytes << 3))
-                  {
-                    rtc_state = RTC_IDLE;
-                    switch (rtc_write_mode)
-                    {
-                      case RTC_WRITE_STATUS:
-                        rtc_status = rtc_data[0];
-                        break;
-
-                      case RTC_WRITE_TIME:
-                      case RTC_WRITE_TIME_FULL:
-                        break;
-                    }
-                  }
-                }
-              }
-              break;
-
-            case RTC_OUTPUT_DATA:
-              // Bit 1 of parameter A must be low for output
-              if ((rtc_registers[1] & 0x02) == 0)
-              {
-                // Write next bit to output, on bit 1 of parameter B
-                if ((value & 0x01) == 0)
-                {
-                  u8 current_output_byte = rtc_registers[2];
-                  current_output_byte = (current_output_byte & ~0x02) | (((rtc_data[rtc_bit_count >> 3] >> (rtc_bit_count & 0x07)) & 0x01) << 1);
-
-                  WRITE_RTC_REGISTER(0, current_output_byte);
-                }
-                else
-                {
-                  rtc_bit_count++;
-
-                  if ((u32)rtc_bit_count == (rtc_data_bytes << 3))
-                  {
-                    rtc_state = RTC_IDLE;
-                    memset(rtc_registers, 0, sizeof(rtc_registers));
-                  }
-                }
-              }
-              break;
-
-            case RTC_DISABLED:
-            case RTC_IDLE:
-              break;
-          }
-        }
-      }
-      else
-      {
-        WRITE_RTC_REGISTER(2, value);
-      }
+      gpio_latch = value;
       break;
 
-    // Write parameter A
+    // Direction: the pins that the game writes
     case 0xC6:
-      WRITE_RTC_REGISTER(1, value);
+      rtc_registers[1] = value;
       break;
 
-    // Write parameter B
+    // Control
     case 0xC8:
-      WRITE_RTC_REGISTER(2, value);
+      rtc_registers[2] = value & 0x01;
       break;
+
+    default:
+      return CPU_ALERT_NONE;
   }
+
+  if (rtc_state == RTC_DISABLED)
+    rtc_state = RTC_IDLE;
+
+  if ((address & 0xFE) != 0xC8)
+  {
+    direction = rtc_registers[1];
+    pins = (rtc_registers[0] & ~direction) | (gpio_latch & direction);
+
+    if (gpio_sensor == GPIO_SENSOR_GYRO)
+      pins = update_gyro_sensor(pins, direction);
+    else
+      pins = update_rtc(pins, direction);
+
+    if (gpio_sensor == GPIO_SENSOR_SOLAR)
+      pins = update_solar_sensor(pins, direction);
+
+    rtc_registers[0] = pins;
+  }
+
+  map = memory_map_read[0x8000000 / (32 * 1024)];
+
+  if (map == NULL)
+    map = load_gamepak_page(0);
+
+  show_gpio_registers(map);
 
   return CPU_ALERT_NONE;
 }
@@ -2694,6 +2885,10 @@ CPU_ALERT_TYPE dma_transfer(DmaTransferType *dma)
 
   COUNT_DMA_CYCLES();
 
+  // Palette, VRAM or OAM
+  if ((pending_lines != 0) && (dest_ptr >= 0x05000000) && (dest_ptr < 0x08000000))
+    render_pending_lines();
+
   if (dma->length_type == DMA_16BIT)
   {
     src_ptr  &= ~0x01;
@@ -2796,6 +2991,9 @@ static u32 evict_gamepak_page(void)
 
   physical_index = gamepak_memory_map[page_index].physical_index;
 
+  // The last page that was read may be this one
+  read_rom_region = 0xFFFFFFFF;
+
   memory_map_read[(0x8000000 / (32 * 1024)) + physical_index] = NULL;
   memory_map_read[(0xA000000 / (32 * 1024)) + physical_index] = NULL;
   memory_map_read[(0xC000000 / (32 * 1024)) + physical_index] = NULL;
@@ -2805,8 +3003,11 @@ static u32 evict_gamepak_page(void)
 
 u8 *load_gamepak_page(u32 physical_index)
 {
+  int bytes = 0;
+
+  // Out of the ROM. After it there is a page of zeros if the buffer has room for it
   if (physical_index >= (gamepak_size >> 15))
-    return gamepak_rom;
+    return (gamepak_size < gamepak_ram_buffer_size) ? (gamepak_rom + gamepak_size) : gamepak_rom;
 
   u32 page_index = evict_gamepak_page();
   u32 page_offset = page_index * (32 * 1024);
@@ -2816,8 +3017,18 @@ u8 *load_gamepak_page(u32 physical_index)
   gamepak_memory_map[page_index].physical_index = physical_index;
   page_time++;
 
-  FILE_SEEK(gamepak_file_large, physical_index * (32 * 1024), SEEK_SET);
-  FILE_READ(gamepak_file_large, swap_location, (32 * 1024));
+  if (physical_index < (gamepak_file_size >> 15))
+  {
+    FILE_SEEK(gamepak_file_large, physical_index * (32 * 1024), SEEK_SET);
+    bytes = FILE_READ(gamepak_file_large, swap_location, (32 * 1024));
+
+    if (bytes < 0)
+      bytes = 0;
+  }
+
+  // The last page may not be complete in the file
+  if (bytes < (32 * 1024))
+    memset(swap_location + bytes, 0, (32 * 1024) - bytes);
 
   memory_map_read[(0x8000000 / (32 * 1024)) + physical_index] = swap_location;
   memory_map_read[(0xA000000 / (32 * 1024)) + physical_index] = swap_location;
@@ -2825,7 +3036,7 @@ u8 *load_gamepak_page(u32 physical_index)
 
   // If RTC is active page the RTC register bytes so they can be read
   if ((rtc_state != RTC_DISABLED) && (physical_index == 0))
-    memcpy(swap_location + 0xC4, rtc_registers, sizeof(rtc_registers));
+    show_gpio_registers(swap_location);
 
   return swap_location;
 }
@@ -2924,6 +3135,7 @@ void init_memory(void)
   memset(io_registers, 0, sizeof(io_registers));
   memset(oam_ram,      0, sizeof(oam_ram));
   memset(palette_ram,  0, sizeof(palette_ram));
+  palette_update = 1;
 
   io_registers[REG_DISPCNT]   = 0x0080;
   io_registers[REG_DISPSTAT]  = 0x0000;
@@ -3032,7 +3244,7 @@ void memory_term(void)
 
 static void load_backup_id(void)
 {
-  u32 addr = 0x08000000 + gamepak_size - 4;
+  u32 addr = 0x08000000 + gamepak_file_size - 4;
 
   u8 *block = NULL;
   u32 *data = NULL;
@@ -3043,6 +3255,17 @@ static void load_backup_id(void)
   init_memory_gamepak();
 
   backup_type = BACKUP_NONE;
+  eeprom_in_use = 0;
+  if ((gamepak_rom[0xAC] == 'R') && (gamepak_rom[0xAD] == 'Z') && (gamepak_rom[0xAE] == 'W'))
+    gpio_sensor = GPIO_SENSOR_GYRO;
+  else if (gamepak_rom[0xAC] == 'U')
+    gpio_sensor = GPIO_SENSOR_SOLAR;
+  else
+    gpio_sensor = GPIO_SENSOR_NONE;
+
+  backup_has_no_sram = ((gamepak_rom[0xAC] == 'F') || (gamepak_rom[0xAC] == 'K'));
+  flash_commands_seen = 0;
+  flash_is_sram = 0;
 
   sram_size   = SRAM_SIZE_32KB;
   flash_size  = FLASH_SIZE_64KB;
@@ -3172,7 +3395,11 @@ s32 load_backup(char *name)
 
   if (FILE_CHECK_VALID(backup_file))
   {
-    u32 backup_size = file_length(backup_path);
+    // Other emulators add 16 bytes at the end of the ones with a clock
+    u32 backup_size = file_length(backup_path) & ~0x10;
+
+    if (backup_size > sizeof(gamepak_backup))
+      backup_size = sizeof(gamepak_backup);
 
     FILE_READ(backup_file, gamepak_backup, backup_size);
     FILE_CLOSE(backup_file);
@@ -3210,9 +3437,17 @@ s32 load_backup(char *name)
           sram_size   = SRAM_SIZE_32KB;
           break;
 
-        // Could be either flash or SRAM, go with flash
+        // Could be either flash or SRAM, go with flash if the game does not say it
         case 0x10000:
-          sram_size  = BACKUP_FLASH;
+          if (backup_type == BACKUP_SRAM)
+          {
+            sram_size = SRAM_SIZE_64KB;
+            break;
+          }
+
+          if (backup_type == BACKUP_NONE)
+            backup_type = BACKUP_FLASH;
+
           flash_size = FLASH_SIZE_64KB;
           flash_device_id = FLASH_DEVICE_PANASONIC_64KB;
           flash_manufacturer_id = FLASH_MANUFACTURER_PANASONIC;
@@ -3332,15 +3567,9 @@ s32 parse_config_line(char *current_line, char *current_variable, char *current_
 
   line_ptr_new = skip_spaces(line_ptr_new + 1);
   strcpy(current_value, line_ptr_new);
-  line_ptr_new = current_value + strlen(current_value) - 1;
-  if (*line_ptr_new == '\n')
-  {
-    line_ptr_new--;
-    *line_ptr_new = 0;
-  }
 
-  if (*line_ptr_new == '\r')
-    *line_ptr_new = 0;
+  // Strip the line ending, either LF or CRLF
+  current_value[strcspn(current_value, "\r\n")] = 0;
 
   return 0;
 }
@@ -3361,8 +3590,12 @@ static s32 load_game_config(char *gamepak_title, char *gamepak_code, char *gamep
 
   iwram_stack_optimize = 1;
 
-  bios.rom[0x39] = 0x00;
-  bios.rom[0x2C] = 0x00;
+  // These hacks are for the original BIOS, and would break the free one
+  if (bios_is_free == 0)
+  {
+    bios.rom[0x39] = 0x00;
+    bios.rom[0x2C] = 0x00;
+  }
 
   //translation_gate_targets = 0;
 /*fix no game_code*/
@@ -3490,13 +3723,15 @@ static s32 load_game_config(char *gamepak_title, char *gamepak_code, char *gamep
                 backup_type = BACKUP_EEPROM;
             }
             if (!strcasecmp(current_variable, "bios_rom_hack_39") &&
-                !strcasecmp(current_value, "yes"))
+                !strcasecmp(current_value, "yes") &&
+                bios_is_free == 0)
             {
               bios.rom[0x39] = 0xC0;
             }
 
             if (!strcasecmp(current_variable, "bios_rom_hack_2C") &&
-                !strcasecmp(current_value, "yes"))
+                !strcasecmp(current_value, "yes") &&
+                bios_is_free == 0)
             {
                bios.rom[0x2C] = 0x02;
             }
@@ -3515,6 +3750,8 @@ static s32 load_game_config(char *gamepak_title, char *gamepak_code, char *gamep
   return -1;
 }
 
+
+#define LOADING_PART_SIZE (512 * 1024)
 
 static s32 load_gamepak_raw(char *name)
 {
@@ -3536,15 +3773,30 @@ static s32 load_gamepak_raw(char *name)
     // probably want to load it later
     if (_gamepak_size <= gamepak_ram_buffer_size)
     {
-      FILE_READ(gamepak_file, gamepak_rom, _gamepak_size);
+      u32 done = 0;
+
+      // In parts, to move the bar
+      while (done < _gamepak_size)
+      {
+        const u32 left = _gamepak_size - done;
+        const u32 size = (left < LOADING_PART_SIZE) ? left : LOADING_PART_SIZE;
+
+        FILE_READ(gamepak_file, gamepak_rom + done, size);
+        done += size;
+
+        draw_loading_progress(done, _gamepak_size);
+        flip_screen(0);
+      }
+
       FILE_CLOSE(gamepak_file);
       
       // Validate GBA ROM header - check for Nintendo logo at 0x04-0xA0
       // At minimum, check the first 4 bytes after entry point
       if (_gamepak_size >= 0x100) {
         u8 *header = gamepak_rom + 0x04;
-        // Check for part of the Nintendo logo (known bytes)
-        if (header[0] != 0x24 || header[1] != 0xFF || header[2] != 0xAE || header[3] != 0x51) {
+        // Check for part of the Nintendo logo (known bytes). Some homebrew does not have it, but
+      // the first instruction is always a jump
+        if ((header[0] != 0x24 || header[1] != 0xFF || header[2] != 0xAE || header[3] != 0x51) && (gamepak_rom[3] != 0xEA)) {
           return -1;  // Not a valid GBA ROM
         }
       }
@@ -3556,8 +3808,9 @@ static s32 load_gamepak_raw(char *name)
       
       // Validate GBA ROM header for large files too
       u8 *header = gamepak_rom + 0x04;
-      // Check for part of the Nintendo logo (known bytes)
-      if (header[0] != 0x24 || header[1] != 0xFF || header[2] != 0xAE || header[3] != 0x51) {
+      // Check for part of the Nintendo logo (known bytes). Some homebrew does not have it, but
+      // the first instruction is always a jump
+      if ((header[0] != 0x24 || header[1] != 0xFF || header[2] != 0xAE || header[3] != 0x51) && (gamepak_rom[3] != 0xEA)) {
         FILE_CLOSE(gamepak_file);
         return -1;  // Not a valid GBA ROM
       }
@@ -3587,7 +3840,19 @@ s32 load_gamepak(char *name)
 {
   // Save the original full path for lastPlayed before any processing
   char original_full_path[MAX_PATH];
-  strcpy(original_full_path, name);
+
+  // A file of the current directory, that will be another one the next time
+  if ((name[0] != '/') && (strstr(name, ":/") == NULL) && (getcwd(original_full_path, MAX_PATH - strlen(name) - 1) != NULL))
+  {
+    if (original_full_path[strlen(original_full_path) - 1] != '/')
+      strcat(original_full_path, "/");
+
+    strcat(original_full_path, name);
+  }
+  else
+  {
+    strcpy(original_full_path, name);
+  }
 
   char *dot_position = strrchr(name, '.');
   char cheats_filename[MAX_FILE];
@@ -3595,34 +3860,9 @@ s32 load_gamepak(char *name)
   s32 file_size = -1;
   gamepak_file_large = -1;
 
-  draw_box_alpha(110, 50, 370, 220, 0xBF000000);
-  draw_box_line(120, 60, 360, 210, COLOR15_WHITE);
-  
-  // Draw cute ASCII frog
-  print_string("     @ @", X_POS_CENTER, 75, COLOR15_GREEN, BG_NO_FILL);
-  print_string("    (   )", X_POS_CENTER, 85, COLOR15_GREEN, BG_NO_FILL);
-  print_string("   _) (_", X_POS_CENTER, 95, COLOR15_GREEN, BG_NO_FILL);
-  
-  if (option_language == 0 || option_language == 1)
-	print_string(MSG[MSG_LOADING_ROM], X_POS_CENTER, 115, COLOR15_WHITE, BG_NO_FILL);
-  else
-	print_string_gbk(MSG[MSG_LOADING_ROM], X_POS_CENTER, 115, COLOR15_WHITE, BG_NO_FILL);
-  flip_screen(1);
-  draw_box_alpha(110, 50, 370, 220, 0xBF000000);
-  draw_box_line(120, 60, 360, 210, COLOR15_WHITE);
-  
-  // Draw cute ASCII frog
-  print_string("     @ @", X_POS_CENTER, 75, COLOR15_GREEN, BG_NO_FILL);
-  print_string("    (   )", X_POS_CENTER, 85, COLOR15_GREEN, BG_NO_FILL);
-  print_string("   _) (_", X_POS_CENTER, 95, COLOR15_GREEN, BG_NO_FILL);
-  
-  if (option_language == 0 || option_language == 1)
-	print_string(MSG[MSG_LOADING_ROM], X_POS_CENTER, 115, COLOR15_WHITE, BG_NO_FILL);
-  else
-	print_string_gbk(MSG[MSG_LOADING_ROM], X_POS_CENTER, 115, COLOR15_WHITE, BG_NO_FILL);
-
   scePowerLock(0);
   set_cpu_clock(PSP_CLOCK_333);
+  show_loading_screen(name);
 
   if (!strcasecmp(dot_position, ".zip") || !strcasecmp(dot_position, ".gbz"))
   {
@@ -3633,16 +3873,33 @@ s32 load_gamepak(char *name)
   if (!strcasecmp(dot_position, ".gba") || !strcasecmp(dot_position, ".agb") || !strcasecmp(dot_position, ".bin"))
   {
     file_size = load_gamepak_raw(name);
-	if (option_language == 0 || option_language == 1)
-		print_string(MSG[MSG_SEARCHING_BACKUP_ID], X_POS_CENTER, 148, COLOR15_WHITE, BG_NO_FILL);
-    else
-		print_string_gbk(MSG[MSG_SEARCHING_BACKUP_ID], X_POS_CENTER, 148, COLOR15_WHITE, BG_NO_FILL);
-    flip_screen(1);
   }
 
   if (file_size > 0)
   {
-    gamepak_size = (file_size + 0x7FFF) & ~0x7FFF;
+    gamepak_file_size = (file_size + 0x7FFF) & ~0x7FFF;
+    gamepak_size = gamepak_file_size;
+
+    // Many ROM files have been cut to remove the padding, but some games read it. The size of
+    // the cartridge was a power of two. From 16 MB on the EEPROM can be after the ROM.
+    if (gamepak_size < (16 * 1024 * 1024))
+    {
+      gamepak_size = 32 * 1024;
+
+      while (gamepak_size < gamepak_file_size)
+        gamepak_size <<= 1;
+    }
+
+    // It is also needed to remove what the last game left
+    if ((u32)file_size < gamepak_ram_buffer_size)
+    {
+      u32 end = gamepak_size + (32 * 1024);
+
+      if (end > gamepak_ram_buffer_size)
+        end = gamepak_ram_buffer_size;
+
+      memset(gamepak_rom + file_size, 0, end - file_size);
+    }
 
     char *p = strrchr(name, '/');
     if (p != NULL)
@@ -3670,8 +3927,17 @@ s32 load_gamepak(char *name)
 
     change_ext(gamepak_filename, cheats_filename, ".cht");
     add_cheats(cheats_filename);
+
+    // Nobody would guess the controls of these games
+    if (gpio_sensor == GPIO_SENSOR_GYRO)
+      show_game_notice(MSG[MSG_NOTICE_GYRO], 480);
+    else if ((gpio_sensor == GPIO_SENSOR_SOLAR) && (option_shortcuts != 0))
+      show_game_notice(MSG[MSG_NOTICE_SOLAR], 480);
+    else
+      show_game_notice("", 0);
   }
 
+  free_loading_screen();
   set_cpu_clock(PSP_CLOCK_222);
   scePowerUnlock(0);
 
@@ -3684,6 +3950,15 @@ s32 load_gamepak(char *name)
 }
 
 
+// Replacement BIOS built into the executable, see res/free_bios
+extern const u8 free_bios[0x4000];
+
+void load_free_bios(void)
+{
+  memcpy(bios.rom, free_bios, 0x4000);
+  bios_is_free = 1;
+}
+
 s32 load_bios(char *name)
 {
   SceUID bios_file;
@@ -3694,6 +3969,10 @@ s32 load_bios(char *name)
   {
     FILE_READ(bios_file, bios.rom, 0x4000);
     FILE_CLOSE(bios_file);
+
+    // It may be the free BIOS as a file, also without the fixes of ToadGBA: they do not
+    // change anything before the table of functions
+    bios_is_free = (memcmp(bios.rom, free_bios, 0x17C) == 0);
 
     return 0;
   }
@@ -3709,6 +3988,82 @@ s32 load_bios(char *name)
   memory_##type##_savestate(savestate_file);                                  \
   sound_##type##_savestate(savestate_file);                                   \
   video_##type##_savestate(savestate_file);                                   \
+
+// Games are usually waiting inside the BIOS (Halt, IntrWait or VBlankIntrWait) when the
+// state is saved, and that code is not in the same place in the original BIOS and in the
+// free one. If the state comes from the other BIOS, leave the BIOS function as if it had
+// not been called yet, so the game calls the current one.
+//
+// Both BIOS enter a function the same way. They push SPSR, R11, R12 and LR (the address
+// after the SWI) in the supervisor stack, push R2 and LR in the user stack, and call the
+// function with this return address, that starts with pop {r2, lr}.
+
+#define BIOS_RETURN_ORIGINAL 0x170
+#define BIOS_RETURN_FREE     0x158
+#define BIOS_RETURN_OPCODE   0xE8BD4004
+
+static u32 *state_stack(u32 address, u32 words)
+{
+  u32 size = words * 4;
+
+  if ((address & 0x03) != 0)
+    return NULL;
+
+  if (((address >> 24) == 0x03) && ((address & 0x7FFF) + size <= 0x8000))
+    return (u32 *)(iwram + (address & 0x7FFF));
+
+  if (((address >> 24) == 0x02) && ((address & 0x3FFFF) + size <= 0x40000))
+    return (u32 *)(ewram + (address & 0x3FFFF));
+
+  return NULL;
+}
+
+static u32 is_bios_return(u32 address)
+{
+  return (address == BIOS_RETURN_ORIGINAL) || (address == BIOS_RETURN_FREE);
+}
+
+static void adapt_state_to_bios(void)
+{
+  u32 user_sp = reg[REG_SP];
+  u32 *user_stack = state_stack(user_sp, 4);
+  u32 *supervisor_stack = state_stack(reg_mode[MODE_SUPERVISOR][5], 4);
+  u32 bios_return = reg[REG_LR];
+  u32 is_wait = 0;
+
+  if ((reg[REG_PC] >= 0x4000) || (reg[CPU_MODE] != MODE_USER) ||
+      (reg[CPU_HALT_STATE] == CPU_ACTIVE) || (user_stack == NULL) || (supervisor_stack == NULL))
+    return;
+
+  // IntrWait and VBlankIntrWait push R4 and the return address before waiting
+  if (is_bios_return(bios_return) == 0)
+  {
+    bios_return = user_stack[1];
+    is_wait = 1;
+  }
+
+  if ((is_bios_return(bios_return) == 0) || (ADDRESS32(bios.rom, bios_return) == BIOS_RETURN_OPCODE))
+    return;
+
+  if (is_wait != 0)
+  {
+    reg[4] = user_stack[0];
+    user_stack += 2;
+    user_sp += 8;
+  }
+
+  reg[2] = user_stack[0];
+  reg[REG_LR] = user_stack[1];
+  reg[REG_SP] = user_sp + 8;
+
+  reg[REG_CPSR] = supervisor_stack[0];
+  reg[11] = supervisor_stack[1];
+  reg[12] = supervisor_stack[2];
+  reg[REG_PC] = supervisor_stack[3] - (((reg[REG_CPSR] & 0x20) != 0) ? 2 : 4);
+  reg_mode[MODE_SUPERVISOR][5] += 16;
+
+  reg[CPU_HALT_STATE] = CPU_ACTIVE;
+}
 
 void load_state(char *savestate_filename)
 {
@@ -3756,11 +4111,14 @@ void load_state(char *savestate_filename)
     SAVESTATE_BLOCK(read);
     FILE_CLOSE(savestate_file);
 
+    adapt_state_to_bios();
+
     clear_metadata_area(METADATA_AREA_EWRAM, CLEAR_REASON_LOADING_STATE);
     clear_metadata_area(METADATA_AREA_IWRAM, CLEAR_REASON_LOADING_STATE);
     clear_metadata_area(METADATA_AREA_VRAM,  CLEAR_REASON_LOADING_STATE);
 
     oam_update = 1;
+    palette_update = 1;
     gbc_sound_update = 1;
     reg[CHANGED_PC_STATUS] = 1;
   }
@@ -3928,7 +4286,7 @@ s32 load_last_played_game(char *game_path, int max_path_length)
 // Hidden slot 11 for auto-resume feature
 #define AUTO_RESUME_SLOT 11
 
-void save_auto_resume_state(void)
+void save_auto_resume_state(u16 *screen)
 {
   char savestate_filename[MAX_PATH];
   char savestate_ext[16];
@@ -3947,13 +4305,7 @@ void save_auto_resume_state(void)
   sprintf(savestate_ext, "_%d.svs", AUTO_RESUME_SLOT);
   change_ext(gamepak_filename, savestate_filename, savestate_ext);
   
-  // Save state with a dummy screen capture for auto-save
-  u16 *dummy_screen = (u16 *)safe_malloc(GBA_SCREEN_SIZE);
-  if (dummy_screen != NULL) {
-    memset(dummy_screen, 0, GBA_SCREEN_SIZE);  // Fill with black screen
-    save_state(savestate_filename, dummy_screen);
-    free(dummy_screen);
-  }
+  save_state(savestate_filename, screen);
 }
 
 s32 load_auto_resume_state(void)

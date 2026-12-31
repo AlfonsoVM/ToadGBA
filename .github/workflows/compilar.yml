@@ -1,0 +1,131 @@
+name: Compilar
+
+on:
+  pull_request:
+  push:
+    branches: [master, desarrollo]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compilar-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compilar:
+    name: Compilar EBOOT
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash   # activa pipefail: si falla make, falla el paso
+    steps:
+      # Sin persist-credentials: false. El repo tiene submódulos huérfanos en build/
+      # y esa limpieza falla. El token del job es solo de lectura.
+      - uses: actions/checkout@v7
+
+      - name: Preparar el SDK de PSP
+        run: |
+          IMAGEN=$(awk '/^FROM /{print $2; exit}' Dockerfile)
+          docker pull "$IMAGEN"
+          DIGEST=$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGEN")
+          echo "DIGEST=$DIGEST" >> "$GITHUB_ENV"
+          docker build --progress plain -t toadgba-sdk .
+
+      - name: Compilar
+        run: |
+          docker run --rm -v "$PWD:/project" toadgba-sdk bash ./build.sh 2>&1 | tee compilacion.log
+          sha256sum build/EBOOT.PBP build/ToadGBA.prx | tee -a compilacion.log
+
+      - name: Resumen
+        if: always()
+        run: |
+          {
+            echo "### ToadGBA"
+            echo "- SDK: \`${DIGEST:-desconocido}\`"
+            echo "- Avisos del compilador: $(grep -c 'warning:' compilacion.log 2>/dev/null || true)"
+            for f in build/EBOOT.PBP build/ToadGBA.prx; do
+              if [ -f "$f" ]; then echo "- $f: $(stat -c %s "$f") bytes"; else echo "- $f: NO GENERADO"; fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Guardar el log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: log-compilacion
+          path: compilacion.log
+          if-no-files-found: ignore
+
+      - name: Guardar el emulador
+        uses: actions/upload-artifact@v7
+        with:
+          name: ToadGBA-${{ github.sha }}
+          path: |
+            build/EBOOT.PBP
+            build/ToadGBA.prx
+          if-no-files-found: error
+
+  probar:
+    name: Probar en PPSSPP
+    needs: compilar
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PPSSPP: v2.0.2
+      PPSSPP_SHA: facf1f401c5fe1cf56c66463352c80ec1f2f7419
+      ROMS_SHA: a7113b67e63f83a9b321696ddd7042ccfad6c881   # jsmolka/gba-tests (MIT)
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ToadGBA-${{ github.sha }}
+          path: build-prueba
+
+      - name: Buscar PPSSPP ya compilado
+        id: cache
+        uses: actions/cache@v6
+        with:
+          path: ~/ppsspp-headless
+          key: ppsspp-headless-${{ env.PPSSPP_SHA }}-v1
+
+      - name: Compilar PPSSPP (solo la primera vez)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq ninja-build libgl1-mesa-dev libglu1-mesa-dev
+          git clone -q --depth 1 -b "$PPSSPP" --recurse-submodules --shallow-submodules https://github.com/hrydgard/ppsspp.git /tmp/ppsspp
+          test "$(git -C /tmp/ppsspp rev-parse HEAD)" = "$PPSSPP_SHA"
+          cmake -G Ninja -S /tmp/ppsspp -B /tmp/ppsspp/b -DHEADLESS=ON -DHEADLESS_CROSS=ON -DCMAKE_BUILD_TYPE=Release -DUSE_WAYLAND_WSI=OFF -DUSE_DISCORD=OFF
+          ninja -C /tmp/ppsspp/b PPSSPPHeadless
+          mkdir -p ~/ppsspp-headless
+          cp -r /tmp/ppsspp/b/PPSSPPHeadless /tmp/ppsspp/assets ~/ppsspp-headless/
+
+      - name: Preparar ROMs de prueba libres
+        run: |
+          for x in "jsmolka/gba-tests $ROMS_SHA"; do
+            set -- $x; d=/tmp/$(basename "$1")
+            git init -q "$d"; git -C "$d" fetch -q --depth 1 "https://github.com/$1.git" "$2"; git -C "$d" checkout -q FETCH_HEAD
+          done
+          sudo apt-get update -q
+          sudo apt-get install -yq libopengl0 libglx0 libgl1 libpng16-16t64 binutils-arm-none-eabi > /dev/null
+          python3 -m pip install --quiet --break-system-packages pillow
+
+      - name: Probar
+        run: |
+          python3 pruebas/probar.py --build build-prueba --ppsspp ~/ppsspp-headless/PPSSPPHeadless \
+            --roms /tmp/gba-tests --salida resultado-pruebas
+
+      - name: Guardar capturas y logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: resultado-pruebas
+          path: resultado-pruebas
+          if-no-files-found: ignore

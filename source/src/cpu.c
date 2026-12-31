@@ -78,6 +78,13 @@ u32 ALIGN_DATA spsr[7];
 
 #define MIN_TAG (0x0001)
 
+#define WRITABLE_PC_HASH_SIZE (1024) /* Must be a power of 2 */
+#define writable_pc_hash_slot(pc) ((((pc) >> 1) ^ ((pc) >> 11)) & (WRITABLE_PC_HASH_SIZE - 1))
+#define writable_pc_hash_arm   writable_pc_hash[0]
+#define writable_pc_hash_thumb writable_pc_hash[1]
+
+#define ROM_LOOKUP_CACHE_SIZE (256) /* Must be a power of 2 */
+
 #define MAX_TAG_BIOS  ( 33528)
 #define MAX_TAG_EWRAM (0xFFFE)
 #define MAX_TAG_IWRAM (0x6000)
@@ -105,6 +112,7 @@ u32 ALIGN_DATA spsr[7];
 struct _ReuseHeader
 {
   struct _ReuseHeader *Next;
+  struct _ReuseHeader *NextSamePC; /* Next in writable_pc_hash */
   u32 PC;
   u32 GBACodeSize;
 };
@@ -168,6 +176,16 @@ size_t writable_cache_size = 0;
 /* These represent Metadata Areas. */
 u32 *rom_branch_hash[ROM_BRANCH_HASH_SIZE];
 ReuseHeader *writable_checksum_hash[WRITABLE_HASH_SIZE];
+
+/* The blocks of writable_checksum_hash, by address: [0] is ARM, [1] is Thumb. */
+static ReuseHeader *writable_pc_hash[2][WRITABLE_PC_HASH_SIZE];
+
+/* Last blocks found in rom_branch_hash. */
+static struct
+{
+  u32 pc;
+  u8 *block_address;
+} rom_lookup_cache[ROM_LOOKUP_CACHE_SIZE];
 
 u32 translation_recursion_level = 0;
 
@@ -2758,6 +2776,10 @@ static void thumb_flag_status(BlockDataThumbType *block_data, u16 opcode)
     case 0x0A: case 0x0B:                                                     \
     case 0x0C: case 0x0D:                                                     \
     {                                                                         \
+      u32 cache_slot = (pc >> 1) & (ROM_LOOKUP_CACHE_SIZE - 1);               \
+      if (rom_lookup_cache[cache_slot].pc == pc)                              \
+        return rom_lookup_cache[cache_slot].block_address;                    \
+                                                                              \
       u32 hash_target = ((pc * 2654435761U) >> 16) & (ROM_BRANCH_HASH_SIZE - 1); \
       u32 *block_ptr = rom_branch_hash[hash_target];                          \
       u32 **block_ptr_address = rom_branch_hash + hash_target;                \
@@ -2767,6 +2789,8 @@ static void thumb_flag_status(BlockDataThumbType *block_data, u16 opcode)
         if (block_ptr[0] == pc)                                               \
         {                                                                     \
           block_address = (u8 *)(block_ptr + 2) + block_prologue_size;        \
+          rom_lookup_cache[cache_slot].pc = pc;                               \
+          rom_lookup_cache[cache_slot].block_address = block_address;         \
           break;                                                              \
         }                                                                     \
         block_ptr_address = (u32 **)(block_ptr + 1);                          \
@@ -3173,7 +3197,8 @@ u8 *block_lookup_address_dual(u32 pc)
 static u32 InsertUniqueSorted(u32 *Array, u32 Value, s32 Size)
 {
   // Gather the insertion index with a binary search.
-  s32 Min = 0, Max = Size - 1;
+  // The index may be Size, when Value is greater than every element.
+  s32 Min = 0, Max = Size;
   while (Min < Max) {
     s32 Mid = Min + (Max - Min) / 2;
     if (Array[Mid] < Value)
@@ -3194,7 +3219,7 @@ static u32 InsertUniqueSorted(u32 *Array, u32 Value, s32 Size)
   }
   // ... or we need to move things.
   else {
-    memmove(&Array[Min + 1], &Array[Min], Size - Min);
+    memmove(&Array[Min + 1], &Array[Min], (Size - Min) * sizeof(u32));
     Array[Min] = Value;
     return Size + 1;
   }
@@ -3222,6 +3247,117 @@ static s32 BinarySearch(u32 *Array, u32 Value, s32 Size)
   else
     return -1;
 }
+
+// Many games wait for an interrupt with a small loop that reads a variable until it changes.
+// If every turn of a loop does the same while the memory does not change, the time until the
+// next event can be skipped. That is when it only reads memory and works with registers, and
+// it does not use any value of the last turn.
+
+#define IDLE_LOOP_MAX_SIZE  (6 * 2)
+
+static u32 is_idle_loop(const u16 *opcodes, u32 block_start, u32 loop_start, u32 branch_pc)
+{
+  u32 written = 0;          // In this turn
+  u32 read_before = 0;      // Before writing them in this turn
+  u32 pc;
+
+  if ((loop_start < block_start) || (loop_start > branch_pc) || ((branch_pc - loop_start) > IDLE_LOOP_MAX_SIZE))
+    return 0;
+
+  // It has to end with a conditional branch, or B
+  {
+    u32 opcode = opcodes[(branch_pc - block_start) >> 1];
+
+    if (!((opcode >= 0xD000) && (opcode < 0xDE00)) && !((opcode >= 0xE000) && (opcode < 0xE800)))
+      return 0;
+  }
+
+  for (pc = loop_start; pc < branch_pc; pc += 2)
+  {
+    u32 opcode = opcodes[(pc - block_start) >> 1];
+    u32 rd = 1 << (opcode & 0x07);
+    u32 rs = 1 << ((opcode >> 3) & 0x07);
+    u32 rn = 1 << ((opcode >> 6) & 0x07);
+    u32 rd8 = 1 << ((opcode >> 8) & 0x07);
+    u32 reads, writes;
+
+    if (opcode < 0x1800)                                                 // LSL, LSR, ASR rd, rs, imm
+      reads = rs, writes = rd;
+    else if (opcode < 0x1C00)                                            // ADD, SUB rd, rs, rn
+      reads = rs | rn, writes = rd;
+    else if (opcode < 0x2000)                                            // ADD, SUB rd, rs, imm
+      reads = rs, writes = rd;
+    else if (opcode < 0x2800)                                            // MOV rd, imm
+      reads = 0, writes = rd8;
+    else if (opcode < 0x3000)                                            // CMP rd, imm
+      reads = rd8, writes = 0;
+    else if (opcode < 0x4000)                                            // ADD, SUB rd, imm
+      reads = rd8, writes = rd8;
+    else if ((opcode & 0xFF80) == 0x4000)                                // AND, EOR rd, rs
+      reads = rd | rs, writes = rd;
+    else if (((opcode & 0xFFC0) == 0x4200) || ((opcode & 0xFFC0) == 0x4280)) // TST, CMP rd, rs
+      reads = rd | rs, writes = 0;
+    else if ((opcode >= 0x4800) && (opcode < 0x5000))                    // LDR rd, [pc, imm]
+      reads = 0, writes = rd8;
+    else if ((opcode >= 0x9800) && (opcode < 0xA000))                    // LDR rd, [sp, imm]
+      reads = 0, writes = rd8;
+    else if ((opcode >= 0xD000) && (opcode < 0xDE00) &&                  // Conditional branch out of the loop
+     ((pc + 4 + ((s32)(opcode << 24) >> 23)) > branch_pc) && ((opcode & 0x80) == 0))
+      reads = 0, writes = 0;
+    else if ((opcode >= 0x5600) && (opcode < 0x6000)) // LDRSB, LDR, LDRH, LDRB, LDRSH rd, [rs, rn]
+      reads = rs | rn, writes = rd;
+    else if (((opcode & 0xE800) == 0x6800) || ((opcode & 0xF800) == 0x8800)) // LDR, LDRB, LDRH rd, [rs, imm]
+      reads = rs, writes = rd;
+    else
+      return 0;
+
+    read_before |= reads & ~written;
+    written |= writes;
+  }
+
+  return (read_before & written) == 0;
+}
+
+// Some games jump to many different places of the same unrolled loop in RAM. With a block
+// from each one to the end of the loop, the cache for RAM is full several times per second.
+// When that happens, the ARM blocks end at every 256 bytes, so all of them share the rest.
+// If it is not enough, at every 128 or 64.
+
+#define RAM_BLOCK_ALIGN_MAX   (256)
+#define RAM_BLOCK_ALIGN_MIN   (64)
+#define RAM_FULL_CACHE_LIMIT  (4)
+#define RAM_FULL_CACHE_TICKS  (280896 * 60)
+
+extern u32 cpu_ticks;
+
+static u32 ram_block_align = 0;
+static u32 ram_full_cache_count = 0;
+static u32 ram_full_cache_ticks = 0;
+
+static void count_full_ram_cache(void)
+{
+  if ((cpu_ticks - ram_full_cache_ticks) > RAM_FULL_CACHE_TICKS)
+  {
+    ram_full_cache_ticks = cpu_ticks;
+    ram_full_cache_count = 0;
+  }
+
+  if (++ram_full_cache_count >= RAM_FULL_CACHE_LIMIT)
+  {
+    ram_full_cache_count = 0;
+
+    if (ram_block_align == 0)
+      ram_block_align = RAM_BLOCK_ALIGN_MAX;
+    else if (ram_block_align > RAM_BLOCK_ALIGN_MIN)
+      ram_block_align >>= 1;
+  }
+}
+
+#define ends_short_block_arm()                                                \
+  ((ram_block_align != 0) && ((block_end_pc & (ram_block_align - 1)) == 0))   \
+
+#define ends_short_block_thumb()                                              \
+  (0)                                                                         \
 
 #define scan_block(type, smc_write_op)                                        \
 {                                                                             \
@@ -3315,6 +3451,13 @@ static s32 BinarySearch(u32 *Array, u32 Value, s32 Size)
       continue_block = 0;                                                     \
     }                                                                         \
                                                                               \
+    if ((continue_block != 0) && (translation_region == TRANSLATION_REGION_WRITABLE) &&\
+        ends_short_block_##type())                                            \
+    {                                                                         \
+      translation_gate_required = 1;                                          \
+      continue_block = 0;                                                     \
+    }                                                                         \
+                                                                              \
   }                                                                           \
   while (continue_block != 0);                                                \
 }                                                                             \
@@ -3335,11 +3478,67 @@ static inline void FlushCacheLine(void *CacheLine)
 #define generate_block_vars_thumb()                                           \
   u32 last_opcode;                                                            \
 
+// Instructions that give the stack pointer a new value, not relative to the old one:
+// MOV SP, Rs / data processing, LDR and LDM with SP as destination
+#define changes_stack_thumb(opcode)                                           \
+  (((opcode) & 0xFF87) == 0x4685)                                             \
+
+#define changes_stack_arm(opcode)                                             \
+  (((((opcode) & 0x0C00F000) == 0x0000D000) && (((opcode) & 0x000F0000) != 0x000D0000)) || \
+   (((opcode) & 0x0C10F000) == 0x0410D000) ||                                 \
+   (((opcode) & 0x0E102000) == 0x08102000))                                   \
+
 #define arm_fix_pc()                                                          \
   pc &= ~0x03;                                                                \
 
 #define thumb_fix_pc()                                                        \
   pc &= ~0x01;                                                                \
+
+/*
+ * Leaves the translator with the native code of a block that was translated
+ * before, whose GBA code goes from block_start_pc to block_end_pc.
+ */
+#define reuse_block(type)                                                     \
+  u8 *NativeCode = (u8 *)(Header + 1) + Header->GBACodeSize;                  \
+  if ((((u32)NativeCode) & (CODE_ALIGN_SIZE - 1)) != 0)                       \
+  {                                                                           \
+    NativeCode += CODE_ALIGN_SIZE - (((u32)NativeCode) & (CODE_ALIGN_SIZE - 1)); \
+  }                                                                           \
+                                                                              \
+  /* Adjust the Metadata Entries for the GBA Data Words that were             \
+   * just reused, as if they had been recompiled. */                          \
+  pc = block_end_pc;                                                          \
+  for (block_end_pc = block_start_pc;                                         \
+       block_end_pc < pc;                                                     \
+       block_end_pc += type##_instruction_width)                              \
+  {                                                                           \
+    smc_write_##type##_yes();                                                 \
+  }                                                                           \
+  unconditional_branch_write_##type##_yes();                                  \
+                                                                              \
+  update_metadata_area_end(pc);                                               \
+                                                                              \
+  return NativeCode;                                                          \
+
+static inline u32 same_code_arm(const u32 *code, const u32 *other, u32 size)
+{
+  for (; size != 0; size -= 4)
+  {
+    if (*code++ != *other++)
+      return 0;
+  }
+  return 1;
+}
+
+static inline u32 same_code_thumb(const u16 *code, const u16 *other, u32 size)
+{
+  for (; size != 0; size -= 2)
+  {
+    if (*code++ != *other++)
+      return 0;
+  }
+  return 1;
+}
 
 #define translate_block_builder(type)                                         \
 static u8 *translate_block_##type(u32 pc)                                     \
@@ -3365,6 +3564,7 @@ static u8 *translate_block_##type(u32 pc)                                     \
                                                                               \
   TRANSLATION_REGION_TYPE translation_region = TRANSLATION_REGION_READONLY;   \
                                                                               \
+  u32 stack_in_iwram;                                                         \
   generate_block_vars_##type();                                               \
   generate_block_extra_vars_##type();                                         \
   type##_fix_pc();                                                            \
@@ -3404,6 +3604,17 @@ static u8 *translate_block_##type(u32 pc)                                     \
     return NULL;                                                              \
   }                                                                           \
                                                                               \
+  /* The stack is accessed directly, as if it were always in IWRAM. If this\
+   * game has it in EWRAM, all the code has to be translated again. */        \
+  if ((iwram_stack_optimize != 0) && ((reg[REG_SP] >> 24) == 0x02))           \
+  {                                                                           \
+    iwram_stack_optimize = 0;                                                 \
+    flush_translation_cache(TRANSLATION_REGION_READONLY, FLUSH_REASON_FULL_CACHE); \
+    return NULL;                                                              \
+  }                                                                           \
+                                                                              \
+  stack_in_iwram = iwram_stack_optimize & option_stack_optimize;              \
+                                                                              \
   switch (translation_region)                                                 \
   {                                                                           \
     case TRANSLATION_REGION_READONLY:                                         \
@@ -3427,6 +3638,24 @@ static u8 *translate_block_##type(u32 pc)                                     \
    * for a translation gate to be placed at the end. */                       \
   if (translation_region == TRANSLATION_REGION_WRITABLE)                      \
   {                                                                           \
+    /* Games copy the same code to RAM again and again. Where a block ends only \
+     * depends on its address and its code, so if the memory still has the code \
+     * of a block translated at this address, there is no need to scan it. */ \
+    ReuseHeader **PCHeaderAddr = &writable_pc_hash_##type[writable_pc_hash_slot(block_start_pc)]; \
+    ReuseHeader *Known;                                                       \
+    for (Known = *PCHeaderAddr; Known != NULL; Known = Known->NextSamePC)     \
+    {                                                                         \
+      if (Known->PC == block_start_pc                                         \
+       && (block_start_pc & 0x7FFF) + Known->GBACodeSize <= 0x8000            \
+       && same_code_##type((void *)(pc_address_block + (block_start_pc & 0x7FFF)), \
+                           (void *)(Known + 1), Known->GBACodeSize))          \
+      {                                                                       \
+        ReuseHeader *Header = Known;                                          \
+        block_end_pc = block_start_pc + Header->GBACodeSize;                  \
+        reuse_block(type);                                                    \
+      }                                                                       \
+    }                                                                         \
+                                                                              \
     scan_block(type, yes);                                                    \
                                                                               \
     /* Is a block with this checksum available? */                            \
@@ -3442,26 +3671,7 @@ static u8 *translate_block_##type(u32 pc)                                     \
        && Header->GBACodeSize == (block_end_pc - block_start_pc)              \
        && memcmp(opcodes.type, Header + 1, Header->GBACodeSize) == 0)         \
       {                                                                       \
-        u8 *NativeCode = (u8 *)(Header + 1) + Header->GBACodeSize;            \
-        if ((((u32)NativeCode) & (CODE_ALIGN_SIZE - 1)) != 0)                 \
-        {                                                                     \
-          NativeCode += CODE_ALIGN_SIZE - (((u32)NativeCode) & (CODE_ALIGN_SIZE - 1)); \
-        }                                                                     \
-                                                                              \
-        /* Adjust the Metadata Entries for the GBA Data Words that were       \
-         * just reused, as if they had been recompiled. */                    \
-        pc = block_end_pc;                                                    \
-        for (block_end_pc = block_start_pc;                                   \
-             block_end_pc < pc;                                               \
-             block_end_pc += type##_instruction_width)                        \
-        {                                                                     \
-          smc_write_##type##_yes();                                           \
-        }                                                                     \
-        unconditional_branch_write_##type##_yes();                            \
-                                                                              \
-        update_metadata_area_end(pc);                                         \
-                                                                              \
-        return NativeCode;                                                    \
+        reuse_block(type);                                                    \
       }                                                                       \
                                                                               \
       HeaderAddr = &Header->Next;                                             \
@@ -3487,6 +3697,8 @@ static u8 *translate_block_##type(u32 pc)                                     \
                                                                               \
     Header->PC = block_start_pc;                                              \
     Header->Next = NULL;                                                      \
+    Header->NextSamePC = *PCHeaderAddr;                                       \
+    *PCHeaderAddr = Header;                                                   \
     Header->GBACodeSize = block_end_pc - block_start_pc;                      \
                                                                               \
     translation_ptr += sizeof(ReuseHeader);                                   \
@@ -3525,6 +3737,10 @@ static u8 *translate_block_##type(u32 pc)                                     \
     block_data.type[block_data_position].block_offset = translation_ptr;      \
                                                                               \
     translate_##type##_instruction();                                         \
+                                                                              \
+    /* From here to the end of the block, the stack may be anywhere */        \
+    if (changes_stack_##type(opcode))                                         \
+      stack_in_iwram = 0;                                                     \
     block_data_position++;                                                    \
                                                                               \
     /* If it went too far the cache needs to be flushed and the process       \
@@ -3550,6 +3766,7 @@ static u8 *translate_block_##type(u32 pc)                                     \
                                                                               \
   if (translation_gate_required != 0)                                         \
   {                                                                           \
+    generate_cycle_update();                                                  \
     generate_translation_gate(type);                                          \
   }                                                                           \
                                                                               \
@@ -3903,6 +4120,7 @@ void clear_metadata_area(METADATA_AREA_TYPE metadata_area, METADATA_CLEAR_REASON
       break;
     case METADATA_AREA_ROM:
       memset(rom_branch_hash, 0, sizeof(rom_branch_hash));
+      memset(rom_lookup_cache, 0, sizeof(rom_lookup_cache));
       break;
     case METADATA_AREA_BIOS:
       bios_block_tag_top = MIN_TAG;
@@ -3926,10 +4144,13 @@ void flush_translation_cache(TRANSLATION_REGION_TYPE translation_region, CACHE_F
       switch (flush_reason)
       {
         case FLUSH_REASON_INITIALIZING:
+          ram_block_align = 0;
           clear_metadata_area(METADATA_AREA_ROM,  CLEAR_REASON_INITIALIZING);
           clear_metadata_area(METADATA_AREA_BIOS, CLEAR_REASON_INITIALIZING);
           break;
         case FLUSH_REASON_LOADING_ROM:
+          ram_block_align = 0;
+          ram_full_cache_count = 0;
           clear_metadata_area(METADATA_AREA_ROM,  CLEAR_REASON_LOADING_ROM);
           clear_metadata_area(METADATA_AREA_BIOS, CLEAR_REASON_LOADING_ROM);
           flush_translation_cache(TRANSLATION_REGION_WRITABLE, FLUSH_REASON_NATIVE_BRANCHING);
@@ -3947,6 +4168,7 @@ void flush_translation_cache(TRANSLATION_REGION_TYPE translation_region, CACHE_F
     case TRANSLATION_REGION_WRITABLE:
       writable_next_code = writable_code_cache;
       memset(writable_checksum_hash, 0, sizeof(writable_checksum_hash));
+      memset(writable_pc_hash, 0, sizeof(writable_pc_hash));
       switch (flush_reason)
       {
         case FLUSH_REASON_INITIALIZING:
@@ -3961,6 +4183,7 @@ void flush_translation_cache(TRANSLATION_REGION_TYPE translation_region, CACHE_F
           clear_metadata_area(METADATA_AREA_VRAM,  CLEAR_REASON_NATIVE_BRANCHING);
           break;
         case FLUSH_REASON_FULL_CACHE:
+          count_full_ram_cache();
           clear_metadata_area(METADATA_AREA_IWRAM, CLEAR_REASON_FULL_CACHE);
           clear_metadata_area(METADATA_AREA_EWRAM, CLEAR_REASON_FULL_CACHE);
           clear_metadata_area(METADATA_AREA_VRAM,  CLEAR_REASON_FULL_CACHE);

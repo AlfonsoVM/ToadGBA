@@ -118,6 +118,7 @@ typedef enum
   REG_WIN1V    = 0x046 / 2,
   REG_WININ    = 0x048 / 2,
   REG_WINOUT   = 0x04A / 2,
+  REG_MOSAIC   = 0x04C / 2,
   REG_BLDCNT   = 0x050 / 2,
   REG_BLDALPHA = 0x052 / 2,
   REG_BLDY     = 0x054 / 2,
@@ -151,6 +152,7 @@ extern u8 *gamepak_rom;
 extern u32 gamepak_ram_buffer_size;
 
 extern u32 oam_update;
+extern u32 palette_update;
 
 extern DmaTransferType dma[4];
 
@@ -217,13 +219,14 @@ CPU_ALERT_TYPE dma_transfer(DmaTransferType *dma);
 u8 *load_gamepak_page(u32 physical_index);
 
 s32 load_bios(char *name);
+void load_free_bios(void);
 s32 load_gamepak(char *name);
 s32 load_backup(char *name);
 
 void save_last_played_game(char *game_path);
 s32 load_last_played_game(char *game_path, int max_path_length);
 
-void save_auto_resume_state(void);
+void save_auto_resume_state(u16 *screen);
 s32 load_auto_resume_state(void);
 
 u32 read_eeprom(void);
@@ -232,6 +235,7 @@ u32 read_backup(u32 address);
 CPU_ALERT_TYPE write_eeprom(u32 address, u32 value);
 CPU_ALERT_TYPE write_backup(u32 address, u32 value);
 CPU_ALERT_TYPE write_rtc(u32 address, u32 value);
+void write_sram_bank(u32 address, u32 value);
 
 s32 parse_config_line(char *current_line, char *current_variable, char *current_value);
 

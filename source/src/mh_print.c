@@ -63,6 +63,113 @@ static void draw_char(s32 chr, u16 x, u16 y, u16 col, s16 bg_col, u16 *base_vram
 }
 
 /*****************************************************************************
+* The letters of Spanish, in UTF-8: a letter of the font and its mark
+*****************************************************************************/
+#define MARK_ACUTE     1
+#define MARK_TILDE     2
+#define MARK_DIAERESIS 3
+#define MARK_TURNED    4  // the character upside down
+
+static const struct { u8 lead; u8 code; char base; u8 mark; } latin_letter[] =
+{
+  { 0xC3, 0xA1, 'a', MARK_ACUTE }, { 0xC3, 0xA9, 'e', MARK_ACUTE }, { 0xC3, 0xAD, 'i', MARK_ACUTE },
+  { 0xC3, 0xB3, 'o', MARK_ACUTE }, { 0xC3, 0xBA, 'u', MARK_ACUTE }, { 0xC3, 0xB1, 'n', MARK_TILDE },
+  { 0xC3, 0xBC, 'u', MARK_DIAERESIS }, { 0xC3, 0x81, 'A', MARK_ACUTE }, { 0xC3, 0x89, 'E', MARK_ACUTE },
+  { 0xC3, 0x8D, 'I', MARK_ACUTE }, { 0xC3, 0x93, 'O', MARK_ACUTE }, { 0xC3, 0x9A, 'U', MARK_ACUTE },
+  { 0xC3, 0x91, 'N', MARK_TILDE }, { 0xC2, 0xBF, '?', MARK_TURNED }, { 0xC2, 0xA1, '!', MARK_TURNED }
+};
+
+static s32 find_latin_letter(u8 lead, u8 code)
+{
+  u32 i;
+
+  if ((lead == 0xC2) || (lead == 0xC3))
+  {
+    for (i = 0; i < (sizeof(latin_letter) / sizeof(latin_letter[0])); i++)
+    {
+      if ((latin_letter[i].lead == lead) && (latin_letter[i].code == code))
+        return i;
+    }
+  }
+
+  return -1;
+}
+
+static void draw_latin_letter(s32 letter, u16 x, u16 y, u16 col, s16 bg_col, u16 *base_vram, u16 bufferwidth)
+{
+  const u8 *glyph = shinonomefont + (idx_hankaku(latin_letter[letter].base) * 9);
+  const char base = latin_letter[letter].base;
+  const u32 mark = latin_letter[letter].mark;
+  // The marks are in the first two lines, so capitals lose one of their nine lines
+  const u32 is_capital = (base >= 'A') && (base <= 'Z');
+  u32 dx, dy;
+
+  for (dy = 0; dy < FONTHEIGHT; dy++)
+  {
+    u16 *vptr = base_vram + x + ((y + dy) * bufferwidth);
+    const u32 line = ((is_capital != 0) && (dy < 5) && (dy > 0)) ? (dy - 1) : dy;
+
+    for (dx = 0; dx < FONTWIDTH; dx++, vptr++)
+    {
+      u32 bit = (line * FONTWIDTH) + dx;
+      u32 is_set;
+
+      if (mark == MARK_TURNED)
+        bit = ((FONTHEIGHT - dy) * FONTWIDTH) - 1 - dx - 1;
+
+      is_set = (glyph[bit >> 3] >> (7 - (bit & 7))) & 1;
+
+      if ((base == 'i') && (dy < 3))
+        is_set = 0;
+
+      if (mark == MARK_ACUTE)
+        is_set |= ((dy == 0) && (dx == 3)) || ((dy == 1) && (dx == 2));
+
+      if (mark == MARK_TILDE)
+        is_set |= ((dy == 0) && ((dx == 1) || (dx == 2) || (dx == 4))) || ((dy == 1) && ((dx == 0) || (dx == 3)));
+
+      if (mark == MARK_DIAERESIS)
+        is_set |= (dy == 1) && ((dx == 1) || (dx == 3));
+
+      if (is_set != 0)
+        *vptr = col;
+      else if (bg_col >= 0)
+        *vptr = bg_col;
+    }
+  }
+}
+
+/*****************************************************************************
+* Size of the texts
+*****************************************************************************/
+u32 print_char_bytes(const char *str)
+{
+  const u8 ch1 = str[0];
+  const u8 ch2 = (ch1 != 0) ? str[1] : 0;
+
+  return ((find_latin_letter(ch1, ch2) >= 0) || ((iskanji_hi(ch1) != 0) && (iskanji_lo(ch2) != 0))) ? 2 : 1;
+}
+
+u32 print_char_columns(const char *str)
+{
+  return (find_latin_letter(str[0], str[1]) >= 0) ? 1 : print_char_bytes(str);
+}
+
+u32 print_width(const char *str)
+{
+  u32 width = 0;
+
+  while (*str != 0)
+  {
+    width += print_char_columns(str);
+    str += print_char_bytes(str);
+  }
+
+  return width;
+}
+
+
+/*****************************************************************************
 * 半角文字のインデックスを取得
 *****************************************************************************/
 static s32 idx_hankaku(u8 ch)
@@ -157,7 +264,19 @@ void mh_print(const char *str, u16 x, u16 y, u16 col, s16 bg_col, u16 *base_vram
     }
     else
     {
-      if ((iskanji_hi(ch1) != 0) && (iskanji_lo(ch2) != 0))
+      s32 letter = find_latin_letter(ch1, ch2);
+
+      if (letter >= 0)
+      {
+        if (dx > (PSP_SCREEN_WIDTH - FONTWIDTH))
+          goto draw_end;
+
+        draw_latin_letter(letter, dx, dy, col, bg_col, base_vram, bufferwidth);
+
+        dx += FONTWIDTH;
+        str++;
+      }
+      else if ((iskanji_hi(ch1) != 0) && (iskanji_lo(ch2) != 0))
       {
         bef = ch1;
       }
