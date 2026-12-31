@@ -8,6 +8,9 @@
 y opciones pensadas para jugar desde el primer momento. Es un fork de
 [FrogGBA](https://github.com/tzubertowski/FrogGBA), que viene de TempGBA y gpSP.
 
+> **Hecho con IA.** El código lo escribe Claude y AlfonsoVM lo prueba en una PSP real.
+> [Cómo se hace y se comprueba](#hecho-con-ia).
+
 **[Descargar la última versión](https://github.com/AlfonsoVM/ToadGBA/releases)** ·
 [Novedades](RELEASE.md#español)
 
@@ -123,6 +126,27 @@ No adjuntes juegos.
    480 × 272 con el centro transparente.
 2. Copia el archivo `.ovl` que te da en `/PSP/GAME/ToadGBA/overlays/`.
 3. En el juego, pulsa HOME y elígelo en *Marco*.
+
+## Hecho con IA
+
+**El código de ToadGBA está escrito con IA. Conviene que lo sepas antes de probarlo.**
+
+- **Quién lo escribe:** todos los cambios de código de la v1.1 los ha escrito
+  [Claude](https://claude.com), la IA de Anthropic. La mayoría de los cambios de las
+  versiones anteriores de ToadGBA también se hicieron con ella. Esta página y las
+  novedades, también.
+- **Quién decide:** AlfonsoVM elige qué se hace, juega a las versiones de prueba en una
+  PSP-3000 real, dice qué está mal y decide qué se publica. No revisa el código línea a línea.
+- **Cómo se comprueba:** cada cambio se compila y pasa 38 pruebas automáticas en un
+  emulador de PC. Para la v1.1, además, se ha comparado cerca de un minuto de 910 juegos
+  con mGBA. Esto encuentra muchos errores, pero no todos, y no sustituye a jugar en una PSP
+  de verdad.
+- **De dónde viene:** ToadGBA se apoya en años de trabajo de las personas que salen
+  en [Gracias](#gracias). El emulador que escribieron sigue siendo la base de este.
+
+Todos los cambios son públicos, con su motivo, sus riesgos y lo que no se ha probado, en
+las [pull requests](https://github.com/AlfonsoVM/ToadGBA/pulls?q=is%3Apr+is%3Aclosed). Las
+reglas que sigue la IA están en [AGENTS.md](AGENTS.md).
 
 ## Compilar
 

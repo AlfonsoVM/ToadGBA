@@ -9,6 +9,10 @@
 This is the biggest update of ToadGBA so far: a new menu, more speed, better picture and
 sound, and many games that failed now work.
 
+> **Made with AI.** All the code changes in this version were written by Claude, the AI of
+> Anthropic. AlfonsoVM chose what to do and tested it on a real PSP-3000.
+> [How it is made and checked](README.md#made-with-ai).
+
 ### The most important
 
 - **New menu**, in English and Spanish. Every option explains what it does, and you see
@@ -80,6 +84,10 @@ but some things change:
 
 Es la mayor actualización de ToadGBA hasta ahora: un menú nuevo, más velocidad, mejor
 imagen y sonido, y muchos juegos que fallaban ya funcionan.
+
+> **Hecho con IA.** Todos los cambios de código de esta versión los ha escrito Claude, la IA
+> de Anthropic. AlfonsoVM ha elegido qué hacer y lo ha probado en una PSP-3000 real.
+> [Cómo se hace y se comprueba](README.es.md#hecho-con-ia).
 
 ### Lo más importante
 

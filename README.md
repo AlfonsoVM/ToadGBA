@@ -8,6 +8,9 @@
 sensible options from the first start. It is a fork of
 [FrogGBA](https://github.com/tzubertowski/FrogGBA), which comes from TempGBA and gpSP.
 
+> **Made with AI.** The code is written by Claude and tested on a real PSP by AlfonsoVM.
+> [How it is made and checked](#made-with-ai).
+
 **[Download the latest release](https://github.com/AlfonsoVM/ToadGBA/releases)** ·
 [What is new](RELEASE.md)
 
@@ -119,6 +122,26 @@ were doing. Do not attach games.
    PNG, with the center transparent.
 2. Copy the `.ovl` file that you get to `/PSP/GAME/ToadGBA/overlays/`.
 3. In the game, press HOME and choose it in *Overlay*.
+
+## Made with AI
+
+**The code of ToadGBA is written with AI. You should know it before you try it.**
+
+- **Who writes it:** all the code changes in v1.1 were written by
+  [Claude](https://claude.com), the AI of Anthropic. Most of the changes of the earlier
+  ToadGBA versions were made with it too. This page and the release notes as well.
+- **Who decides:** AlfonsoVM chooses what is done, plays the test versions on a real
+  PSP-3000, says what is wrong, and decides what is published. He does not review the code line by
+  line.
+- **How it is checked:** every change is compiled and passes 38 automatic tests on a PC
+  emulator. For v1.1, about one minute of 910 games was also compared with mGBA. This finds
+  many mistakes, but not all, and it does not replace playing on a real PSP.
+- **What it is built on:** ToadGBA stands on years of work by the people in
+  [Thanks](#thanks). The emulator that they wrote is still the base of this one.
+
+Every change is public, with its reason, its risks and what was not tested, in the
+[pull requests](https://github.com/AlfonsoVM/ToadGBA/pulls?q=is%3Apr+is%3Aclosed) (in
+Spanish). The rules that the AI follows are in [AGENTS.md](AGENTS.md).
 
 ## Building
 
