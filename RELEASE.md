@@ -1,93 +1,158 @@
-# 🐸 ToadGBA v0.2.4 – Critical Fixes & Game Resume
+# ToadGBA v1.1
 
-![toadgba24](https://github.com/user-attachments/assets/placeholder-image.png)
+[English](#english) · [Español](#español)
 
-Critical update fixing major visual rendering issues and introducing convenient game resume functionality. This release prioritizes accuracy and user experience over raw performance.
+> **Draft / Borrador.** v1.1 is not published yet. / La v1.1 todavía no está publicada.
 
----
+## English
 
-### 📥 Install in 4 Steps
+This is the biggest update of ToadGBA so far: a new menu, more speed, better picture and
+sound, and many games that failed now work.
 
-1. Download + unzip the release.
-2. Copy the **PSP** folder to your Memory Stick root.
-3. Drop `gba_bios.bin` into `PSP/GAME/ToadGBA/`.
-4. Launch ToadGBA from your PSP Games menu (CFW required).
+> **Made with AI.** All the code changes in this version were written by Claude, the AI of
+> Anthropic. AlfonsoVM chose what to do and tested it on a real PSP-3000.
+> [Is it safe?](README.md#is-it-safe-to-install) ·
+> [How it is made and checked](README.md#made-with-ai).
 
----
+### The most important
 
-### 🆕 New in v0.2.4
+- **New menu**, in English and Spanish. Every option explains what it does, and you see
+  the game while you change the picture.
+- **Box art** in the game list. Put a PNG with the name of the game in the `Imgs` folder,
+  that is created for you.
+- **No BIOS needed.** A free one is included, and yours is still used if you have it.
+- **More speed.** Most of the drawing and the translation of the games has been reworked.
+  On a PSP-3000, Golden Sun and Bruce Lee run much better than before.
+- **Checked game by game.** About one minute of 910 games was compared with the mGBA
+  emulator on a PC, and the differences that repeated were fixed.
 
-* **Resume Game on Boot** – Automatically resume your last played game when starting the emulator for seamless gaming sessions.
-* **Auto Save/Load States** – New automatic save state functionality with configurable intervals (1-30 minutes) to never lose progress.
-* **Split Resume Options** – Resume feature now split into two separate configurable options for better control over your gaming experience.
-* **Dedicated Saving Submenu** – Added organized submenu for all save-related settings and options.
+### Picture
 
-### 🛠️ Critical Fixes
+- The default size uses the whole height of the screen without stretching anything.
+- Color profiles of the GBA, the GBA SP and the Game Boy Micro, and presets.
+- New grid in three strengths, and a new Smooth filter.
+- **Frame blending**, which copies the slow screen of the GBA. In Auto it turns on only
+  if the game needs it.
+- Each game can have its own picture settings.
+- Screen light in ten steps.
 
-* **Fixed Water Transparency Issues** – Resolved major visual bugs causing water and transparent effects to show vertical stripes instead of smooth transparency.
-* **Fixed Kirby Startup Logo** – Kirby's black startup logo now displays in proper colors thanks to corrected blending calculations.
-* **Eliminated Green Flickering** – No more green blinking during black transition screens in Castlevania and other games.
-* **Restored Visual Accuracy** – Disabled problematic optimizations that were causing widespread blending and alpha channel rendering issues.
+### Speed and battery
 
----
+- **Automatic CPU clock**, on by default: the PSP slows down when the game does not need
+  all its speed. How much battery it saves has not been measured yet.
+- Driver 2, Starsky & Hutch, Titeuf Mega Compet and Stuntman no longer crawl.
 
-### ⚠️ Performance Impact
+### Games
 
-* **Prioritized Accuracy** – Some optimizations were disabled to fix critical visual issues, resulting in slight performance reduction compared to v0.2.3.
-* **Visual Quality First** – Games now render correctly with proper transparency and blending effects, even if slightly slower.
-* **Stable Experience** – Rock-solid compatibility with correct sprite and background rendering across all tested games.
+- **WarioWare: Twisted!** turns with the analog stick.
+- **Boktai** has sunlight: SELECT + up / down, or in the menu.
+- Many hacks and patched games that could not save now do, such as patched copies of
+  Pokémon Emerald and Zelda.
+- Fixed mosaic effects, transparent sprites, fades, windows and overlapping sprites.
+- Fixed the classic sound channels, and clicks when the sound restarts.
 
----
+### Saving
 
-### 🎮 Retained Features
+- Saved games that come from mGBA and VBA load well.
+- **Automatic state** also works when you choose the game from the list, and no longer
+  leaves a black screen in some games. **Open the last game** also works with games in
+  subfolders.
+- States made with another BIOS can be loaded.
+- The options are saved when you close the menu, not only when you exit.
 
-* **Configurable X/O Button Mapping** – Swap X and O button functions to match your preferences (from v0.2.3)
-* **Recent Games Menu** – Quick access to your last played titles
-* **Lightning-Fast Overlays** – Full-screen borders with zero performance impact
-* **Custom Overlay Support** – Up to 10 designs with pixel-perfect positioning
-* **Online Overlay Generator** – Create your own at [toadgba.onrender.com](https://toadgba.onrender.com)
-* **Multiple Aspect Ratios** – Choose your preferred display mode
-* **Fast Color Correction** – Hardware-accelerated color processing
+### When you update from v1.0.43
 
----
+Replace `EBOOT.PBP` and `ToadGBA.prx`. Your saved games, states and options still work,
+but some things change:
 
-### 🧠 Technical Details
+- **Fast forward is now SELECT + △.** SELECT + R was used by some games.
+- The CPU clock changes from 333 MHz to Auto. You can go back in *Speed*.
+- The size and the filter are now the same for all the games. To give one its own, use
+  *Picture → Settings for → This game*.
+- To get the new recommended options, use *System → Default options*.
 
-* **Disabled Tile Base Caching** – Reverted to direct tile calculation to fix transparency issues
-* **Removed VCOUNT Caching** – All vertical counter reads now access register directly for accurate timing
-* **Conservative Sprite Clearing** – Restored simple memset() approach for reliable sprite rendering
-* **Disabled Fast Path Optimizations** – Prioritized accuracy over performance for consistent visual output
-* **Enhanced Auto-Save System** – Robust state management with configurable timing intervals
+### Known problems
 
----
-
-### 🐛 Bug Fixes
-
-* **Critical Blending Fix** – Water and transparent effects now render correctly without vertical stripe artifacts
-* **Alpha Channel Correction** – Fixed black sprites and logos appearing due to broken alpha blending
-* **Transition Screen Fix** – Eliminated green flickering during fade effects in various games
-* **Simplified FPS Display** – Removed problematic sprite counter that was incrementing infinitely
-* **Clean Release Build** – Removed all debug logging for production-ready performance
-
----
-
-### 💚 Compatibility
-
-* Works on all PSP models (1000/2000/3000/Go)
-* CFW required (any modern CFW works)
-* Based on heavily modified TempGBA4PSP with gpSP Kai optimizations
-
----
-
-**TL;DR:** ToadGBA v0.2.4 fixes critical visual rendering issues that were causing broken transparency and blending effects. Now includes convenient resume-on-boot and auto-save features for the best user experience. Visual accuracy is prioritized over raw performance. 🐸🎯
+- v1.1 has been tested on a real PSP-3000. The other models have only been tested, in
+  part, on a PC emulator.
+- On a PSP-1000, a game inside a ZIP cannot be bigger than 8 MB. Use the `.gba`.
+- Some games still have small drawing errors, and a few heavy ones do not always reach
+  60 FPS.
 
 ---
 
-### Credits
+## Español
 
-* Original gpSP by Exophase
-* gpSP Kai optimizations by takka
-* TempGBA4PSP base
-* ToadGBA improvements by the community
+Es la mayor actualización de ToadGBA hasta ahora: un menú nuevo, más velocidad, mejor
+imagen y sonido, y muchos juegos que fallaban ya funcionan.
 
-GPL v2+ Licensed
+> **Hecho con IA.** Todos los cambios de código de esta versión los ha escrito Claude, la IA
+> de Anthropic. AlfonsoVM ha elegido qué hacer y lo ha probado en una PSP-3000 real.
+> [¿Es seguro?](README.es.md#es-seguro-instalarlo) ·
+> [Cómo se hace y se comprueba](README.es.md#hecho-con-ia).
+
+### Lo más importante
+
+- **Menú nuevo**, en español e inglés. Cada opción explica lo que hace, y ves el juego
+  mientras cambias la imagen.
+- **Carátulas** en la lista de juegos. Pon un PNG con el nombre del juego en la carpeta
+  `Imgs`, que se crea sola.
+- **No hace falta la BIOS.** Se incluye una libre, y si tienes la tuya se sigue usando.
+- **Más velocidad.** Se ha rehecho gran parte del dibujo y de la traducción de los juegos.
+  En una PSP-3000, Golden Sun y Bruce Lee van mucho mejor que antes.
+- **Comprobado juego a juego.** Se ha comparado cerca de un minuto de 910 juegos con el
+  emulador mGBA en un PC, y se han corregido las diferencias que se repetían.
+
+### Imagen
+
+- El tamaño de fábrica ocupa toda la altura de la pantalla sin estirar nada.
+- Perfiles de color de la GBA, la GBA SP y la Game Boy Micro, y ajustes rápidos.
+- Rejilla nueva con tres intensidades, y un filtro nuevo, Suave.
+- **Mezclar imágenes** (frame blending), que imita el retardo de la pantalla de la GBA. En
+  Auto solo se activa si hace falta.
+- Cada juego puede tener sus propios ajustes de imagen.
+- Luz de la pantalla con diez niveles.
+
+### Velocidad y batería
+
+- **Reloj de la CPU automático**, activado de fábrica: la PSP baja la velocidad cuando al
+  juego le sobra. Todavía no se ha medido cuánta batería ahorra.
+- Driver 2, Starsky & Hutch, Titeuf Mega Compet y Stuntman ya no van a cámara lenta.
+
+### Juegos
+
+- **WarioWare: Twisted!** se gira con el stick.
+- **Boktai** tiene luz del sol: SELECT + arriba / abajo, o en el menú.
+- Muchos hacks y juegos parcheados que no podían guardar ya guardan, como las copias
+  parcheadas de Pokémon Esmeralda y Zelda.
+- Corregidos los efectos de mosaico, los sprites transparentes, los fundidos, las ventanas
+  y los sprites que se solapan.
+- Corregidos los canales de sonido clásicos y los chasquidos al volver el sonido.
+
+### Guardado
+
+- Las partidas que vienen de mGBA y VBA cargan bien.
+- **Estado automático** también funciona al elegir el juego en la lista, y ya no deja la
+  pantalla en negro en algunos juegos. **Abrir el último juego** también funciona con
+  juegos en subcarpetas.
+- Se pueden cargar estados hechos con otra BIOS.
+- Las opciones se guardan al cerrar el menú, no solo al salir.
+
+### Al actualizar desde la v1.0.43
+
+Sustituye `EBOOT.PBP` y `ToadGBA.prx`. Tus partidas, estados y opciones siguen valiendo,
+pero cambian algunas cosas:
+
+- **El avance rápido es ahora SELECT + △.** SELECT + R lo usaban algunos juegos.
+- El reloj de la CPU pasa de 333 MHz a Auto. Se puede volver atrás en *Velocidad*.
+- El tamaño y el filtro son ahora los mismos para todos los juegos. Para que uno tenga los
+  suyos: *Imagen → Ajustes para → Este juego*.
+- Para tener las opciones nuevas recomendadas, usa *Sistema → Opciones de fábrica*.
+
+### Problemas conocidos
+
+- La v1.1 se ha probado en una PSP-3000 real. Los demás modelos solo se han probado, en
+  parte, en un emulador de PC.
+- En una PSP-1000, un juego dentro de un ZIP no puede pasar de 8 MB. Usa el `.gba`.
+- Algunos juegos tienen todavía pequeños fallos de dibujo, y unos pocos muy pesados no
+  siempre llegan a 60 FPS.
