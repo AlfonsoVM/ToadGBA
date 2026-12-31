@@ -20,6 +20,8 @@ sound, and many games that failed now work.
   the game while you change the picture.
 - **Box art** in the game list. Put a PNG with the name of the game in the `Imgs` folder,
   that is created for you.
+- **Recent and favorite games**, each in its own tab of the game list. Change the tab with L
+  and R, and mark your favorites with the triangle.
 - **No BIOS needed.** A free one is included, and yours is still used if you have it.
   Thanks to [u/austinswagger](https://www.reddit.com/user/austinswagger/) for telling us that it existed.
 - **More speed.** Most of the drawing and the translation of the games has been reworked.
@@ -103,6 +105,8 @@ imagen y sonido, y muchos juegos que fallaban ya funcionan.
   mientras cambias la imagen.
 - **Carátulas** en la lista de juegos. Pon un PNG con el nombre del juego en la carpeta
   `Imgs`, que se crea sola.
+- **Juegos recientes y favoritos**, cada uno en su pestaña de la lista de juegos. Cambia de
+  pestaña con L y R, y marca tus favoritos con el triángulo.
 - **No hace falta la BIOS.** Se incluye una libre, y si tienes la tuya se sigue usando.
   Gracias a [u/austinswagger](https://www.reddit.com/user/austinswagger/) por avisar de que existía.
 - **Más velocidad.** Se ha rehecho gran parte del dibujo y de la traducción de los juegos.

@@ -111,7 +111,7 @@ u32 button_repeat = 0;
 GUI_ACTION_TYPE cursor_repeat = CURSOR_NONE;
 
 #define BUTTON_REPEAT_MASK \
- (PSP_CTRL_UP | PSP_CTRL_RIGHT | PSP_CTRL_DOWN | PSP_CTRL_LEFT | PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER)
+ (PSP_CTRL_UP | PSP_CTRL_RIGHT | PSP_CTRL_DOWN | PSP_CTRL_LEFT)
 
 u32 last_buttons = 0;
 u32 button_repeat_timestamp;
@@ -252,6 +252,9 @@ GUI_ACTION_TYPE get_gui_input(void)
 
   if ((new_buttons & PSP_CTRL_SQUARE) != 0)
     new_button = CURSOR_BACK;
+
+  if ((new_buttons & PSP_CTRL_TRIANGLE) != 0)
+    new_button = CURSOR_FAVORITE;
 
   if (new_button != CURSOR_NONE)
   {

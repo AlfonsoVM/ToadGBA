@@ -71,7 +71,9 @@ to `EBOOT.PBP`, it is used instead.
 ### And also
 
 - Menu in **English and Spanish**, with an explanation of every option.
-- **Box art** in the game list, and the last games that you played.
+- **Box art** in the game list.
+- **Recent and favorite games**, each in its own tab. L and R change the tab, and the
+  triangle adds a game to your favorites or removes it.
 - Clock for games such as Pokémon, **sun sensor** for Boktai and **gyroscope** for
   WarioWare: Twisted! with the analog stick.
 - Cheats, screenshots and buttons that you can change.

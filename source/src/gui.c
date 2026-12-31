@@ -301,6 +301,118 @@ void add_recent_game(const char *game_path) {
   save_recent_games();
 }
 
+/*-----------------------------------------------------------------------------
+  Favorite games: the paths that the user has marked, one in each line
+-----------------------------------------------------------------------------*/
+
+#define MAX_FAVORITE_GAMES 200
+#define FAVORITES_FILENAME "toadgba_favorites.txt"
+
+static char *favorite_games[MAX_FAVORITE_GAMES];
+static u32 num_favorite_games = 0;
+
+static u32 find_favorite_game(const char *path)
+{
+  u32 i;
+
+  for (i = 0; i < num_favorite_games; i++)
+  {
+    if (strcmp(favorite_games[i], path) == 0)
+      break;
+  }
+
+  return i;
+}
+
+static u32 is_favorite_game(const char *path)
+{
+  return find_favorite_game(path) < num_favorite_games;
+}
+
+static u32 add_favorite_game(const char *path)
+{
+  char *copy;
+
+  if ((path[0] == 0) || (num_favorite_games == MAX_FAVORITE_GAMES) || (is_favorite_game(path) != 0))
+    return 0;
+
+  copy = (char *)malloc(strlen(path) + 1);
+
+  if (copy == NULL)
+    return 0;
+
+  strcpy(copy, path);
+  favorite_games[num_favorite_games++] = copy;
+  return 1;
+}
+
+static void load_favorite_games(void)
+{
+  static u32 is_loaded = 0;
+  char line[MAX_PATH];
+  FILE *file;
+
+  if (is_loaded != 0)
+    return;
+
+  is_loaded = 1;
+  sprintf(line, "%s" FAVORITES_FILENAME, dir_cfg);
+  file = fopen(line, "r");
+
+  if (file == NULL)
+    return;
+
+  while (fgets(line, sizeof(line), file) != NULL)
+  {
+    line[strcspn(line, "\r\n")] = 0;
+    add_favorite_game(line);
+  }
+
+  fclose(file);
+}
+
+static void save_favorite_games(void)
+{
+  char path[MAX_PATH];
+  FILE *file;
+  u32 i;
+
+  sprintf(path, "%s" FAVORITES_FILENAME, dir_cfg);
+  scePowerLock(0);
+  file = fopen(path, "w");
+
+  if (file != NULL)
+  {
+    for (i = 0; i < num_favorite_games; i++)
+      fprintf(file, "%s\n", favorite_games[i]);
+
+    fclose(file);
+  }
+
+  scePowerUnlock(0);
+}
+
+// Returns if it is a favorite now
+
+static u32 change_favorite_game(const char *path)
+{
+  const u32 index = find_favorite_game(path);
+  u32 is_favorite = 0;
+
+  if (index < num_favorite_games)
+  {
+    free(favorite_games[index]);
+    favorite_games[index] = favorite_games[--num_favorite_games];
+  }
+  else
+  {
+    is_favorite = add_favorite_game(path);
+  }
+
+  save_favorite_games();
+  return is_favorite;
+}
+
 u32 ALIGN_DATA gamepad_config_line_to_button[] =
 {
  8,
@@ -350,7 +462,7 @@ static void load_game_picture(void);
 
 typedef enum
 {
-  ENTRY_RECENT,
+  ENTRY_GAME,     // of the recent ones or the favorites
   ENTRY_PARENT,
   ENTRY_FOLDER,
   ENTRY_FILE
@@ -358,8 +470,9 @@ typedef enum
 
 typedef struct
 {
-  char *name;     // the whole path if it is a recent game
+  char *name;     // the whole path if it is ENTRY_GAME
   u32 size;
+  u32 is_favorite;
   FILE_ENTRY_TYPE type;
 } FileEntry;
 
@@ -370,7 +483,21 @@ typedef struct
   u32 allocated;
 } FileList;
 
+typedef enum
+{
+  TAB_GAMES,
+  TAB_RECENT,
+  TAB_FAVORITES,
+  BROWSER_TABS
+} BROWSER_TAB;
+
+// The last one that was used
+static u32 browser_tab = TAB_GAMES;
+
+static s32 save_picture_config_file(void);
+
 #define BROWSER_ROWS 17
+#define BROWSER_ROWS_WITH_TABS 16
 #define COVER_IDLE_FRAMES 5
 #define COVER_FOLDER "Imgs"
 
@@ -398,6 +525,7 @@ static void add_file_entry(FileList *list, const char *name, u32 size, FILE_ENTR
 
   strcpy(entry->name, name);
   entry->size = size;
+  entry->is_favorite = 0;
   entry->type = type;
   list->num++;
 }
@@ -450,20 +578,11 @@ static void get_last_folder(const char *path, char *folder)
 
 // Read the current directory. Returns -1 if it is not possible.
 
-static s32 read_file_list(FileList *list, const char *path, const char **wildcards, u32 has_recent_games)
+static s32 read_file_list(FileList *list, const char *path, const char **wildcards, u32 is_rom)
 {
   SceIoDirent file;
   SceUID directory;
-  u32 num_recent;
   u32 i;
-
-  if (has_recent_games != 0)
-  {
-    for (i = 0; i < num_recent_games; i++)
-      add_file_entry(list, recent_games[i], 0, ENTRY_RECENT);
-  }
-
-  num_recent = list->num;
 
   if (is_root_directory(path) == 0)
     add_file_entry(list, "..", 0, ENTRY_PARENT);
@@ -489,7 +608,7 @@ static s32 read_file_list(FileList *list, const char *path, const char **wildcar
     if (FIO_S_ISDIR(file.d_stat.st_mode) != 0)
     {
       // The covers are not for playing
-      if ((has_recent_games == 0) || (strcasecmp(file.d_name, COVER_FOLDER) != 0))
+      if ((is_rom == 0) || (strcasecmp(file.d_name, COVER_FOLDER) != 0))
         add_file_entry(list, file.d_name, 0, ENTRY_FOLDER);
     }
     else if (ext != NULL)
@@ -508,8 +627,61 @@ static s32 read_file_list(FileList *list, const char *path, const char **wildcar
   sceIoDclose(directory);
   scePowerUnlock(0);
 
-  qsort(list->entry + num_recent, list->num - num_recent, sizeof(FileEntry), sort_file_entries);
+  qsort(list->entry, list->num, sizeof(FileEntry), sort_file_entries);
   return 0;
+}
+
+static int sort_games_by_name(const void *a, const void *b)
+{
+  const char *name_a = strrchr(((const FileEntry *)a)->name, '/');
+  const char *name_b = strrchr(((const FileEntry *)b)->name, '/');
+
+  if ((name_a == NULL) || (name_b == NULL))
+    return 0;
+
+  return strcasecmp(name_a, name_b);
+}
+
+static void read_game_list(FileList *list, u32 tab)
+{
+  u32 i;
+
+  free_file_list(list);
+
+  if (tab == TAB_RECENT)
+  {
+    for (i = 0; i < num_recent_games; i++)
+      add_file_entry(list, recent_games[i], 0, ENTRY_GAME);
+  }
+  else
+  {
+    for (i = 0; i < num_favorite_games; i++)
+      add_file_entry(list, favorite_games[i], 0, ENTRY_GAME);
+
+    qsort(list->entry, list->num, sizeof(FileEntry), sort_games_by_name);
+  }
+}
+
+// The whole path of a game. Returns 0 if the entry is not one.
+
+static u32 get_game_path(const FileEntry *entry, const char *folder, char *path)
+{
+  if (entry->type == ENTRY_GAME)
+    folder = "";
+  else if (entry->type != ENTRY_FILE)
+    return 0;
+
+  return snprintf(path, MAX_PATH, "%s%s", folder, entry->name) < MAX_PATH;
+}
+
+static void mark_favorite_games(FileList *list, const char *folder)
+{
+  char path[MAX_PATH];
+  u32 i;
+
+  for (i = 0; (i < list->num); i++)
+    list->entry[i].is_favorite = (num_favorite_games != 0) &&
+     (get_game_path(&list->entry[i], folder, path) != 0) && (is_favorite_game(path) != 0);
 }
 
 static void remove_recent_game(u32 index)
@@ -535,6 +707,8 @@ static void get_file_info(const FileEntry *entry, u32 is_rom, char *title, char 
 {
   const char *name = strrchr(entry->name, '/');
   char path[MAX_PATH];
+  SceIoStat status;
+  u32 size = entry->size;
   u32 length;
 
   name = (name != NULL) ? (name + 1) : entry->name;
@@ -562,16 +736,30 @@ static void get_file_info(const FileEntry *entry, u32 is_rom, char *title, char 
     return;
   }
 
-  if (entry->size != 0)
+  // Only the path is known
+  if (entry->type == ENTRY_GAME)
   {
-    char size[24];
+    memset(&status, 0, sizeof(status));
 
-    if (entry->size >= (1024 * 1024))
-      snprintf(size, sizeof(size), "%d MB", (int)((entry->size + (512 * 1024)) >> 20));
+    if (sceIoGetstat(entry->name, &status) < 0)
+    {
+      strcat(text, MSG[MSG_BROWSER_MISSING]);
+      return;
+    }
+
+    size = (u32)status.st_size;
+  }
+
+  if (size != 0)
+  {
+    char size_text[24];
+
+    if (size >= (1024 * 1024))
+      snprintf(size_text, sizeof(size_text), "%d MB", (int)((size + (512 * 1024)) >> 20));
     else
-      snprintf(size, sizeof(size), "%d KB", (int)((entry->size + 1023) >> 10));
+      snprintf(size_text, sizeof(size_text), "%d KB", (int)((size + 1023) >> 10));
 
-    strcat(text, size);
+    strcat(text, size_text);
     strcat(text, "\n");
   }
 
@@ -730,7 +918,7 @@ static void load_cover_slot(CoverSlot *cover, u32 count, const FileList *list, u
 
   slot->state = COVER_EMPTY;
 
-  if ((entry->type == ENTRY_RECENT) || (entry->type == ENTRY_FILE))
+  if ((entry->type == ENTRY_GAME) || (entry->type == ENTRY_FILE))
   {
     sceCtrlPeekBufferPositive(&ctrl_data, 1);
     cover_buttons = ctrl_data.Buttons;
@@ -882,6 +1070,10 @@ static void draw_file_browser(const FileList *list, u32 selected, u32 first, con
   const char *confirm = (option_button_mapping == 0) ? KEY_CIRCLE : KEY_CROSS;
   const char *cancel  = (option_button_mapping == 0) ? KEY_CROSS : KEY_CIRCLE;
   char text[MAX_PATH + 8];
+  const char *tab_name[BROWSER_TABS] = { MSG[MSG_KEY_GAMES], MSG[MSG_BROWSER_RECENT], MSG[MSG_BROWSER_FAVORITES] };
+  const u32 rows = (is_rom != 0) ? BROWSER_ROWS_WITH_TABS : BROWSER_ROWS;
+  const u16 list_y = MENU_LIST_Y + ((is_rom != 0) ? MENU_TABS_HEIGHT : 0);
+  const FILE_ENTRY_TYPE type = (list->num != 0) ? list->entry[selected].type : ENTRY_FILE;
   u32 length = strlen(path);
   u16 x = 10;
   u32 i;
@@ -890,31 +1082,29 @@ static void draw_file_browser(const FileList *list, u32 selected, u32 first, con
     update_status_string(time_str, batt_str, &color_batt);
 
   // The end of the path is the interesting part
-  if (length > 30)
+  if ((is_rom != 0) && (browser_tab != TAB_GAMES))
+    snprintf(text, sizeof(text), "/ %s", tab_name[browser_tab]);
+  else if (length > 30)
     snprintf(text, sizeof(text), "/ ..%s", path + (length - 28));
   else
     snprintf(text, sizeof(text), "/ %s", path);
 
   draw_menu_frame(text, time_str, batt_str, color_batt);
 
-  for (i = 0; (i < BROWSER_ROWS) && ((first + i) < list->num); i++)
+  if (is_rom != 0)
+    draw_menu_tabs(tab_name, BROWSER_TABS, browser_tab);
+
+  for (i = 0; (i < rows) && ((first + i) < list->num); i++)
   {
     const FileEntry *entry = &list->entry[first + i];
-    const u16 y = MENU_LIST_Y + (i * MENU_ROW_HEIGHT);
+    const u16 y = list_y + (i * MENU_ROW_HEIGHT);
     const u32 is_selected = ((first + i) == selected);
 
-    if (entry->type == ENTRY_RECENT)
-    {
-      const char *name = strrchr(entry->name, '/');
+    const char *name = (entry->type == ENTRY_GAME) ? strrchr(entry->name, '/') : NULL;
 
-      snprintf(text, sizeof(text), KEY_STAR " %s", (name != NULL) ? (name + 1) : entry->name);
-    }
-    else
-    {
-      snprintf(text, sizeof(text), "%s", entry->name);
-    }
+    snprintf(text, sizeof(text), "%s%s", (entry->is_favorite != 0) ? KEY_STAR " " : "", (name != NULL) ? (name + 1) : entry->name);
 
-    if ((is_rom != 0) && ((entry->type == ENTRY_RECENT) || (entry->type == ENTRY_FILE)))
+    if ((is_rom != 0) && ((entry->type == ENTRY_GAME) || (entry->type == ENTRY_FILE)))
     {
       char *ext = strrchr(text, '.');
 
@@ -926,18 +1116,25 @@ static void draw_file_browser(const FileList *list, u32 selected, u32 first, con
   }
 
   if (list->num == 0)
-    print_string(MSG[MSG_BROWSER_EMPTY], MENU_LIST_X + 8, MENU_LIST_Y, COLOR_DIM_TEXT, BG_NO_FILL);
+    print_string(MSG[(is_rom == 0) || (browser_tab == TAB_GAMES) ? MSG_BROWSER_EMPTY :
+     ((browser_tab == TAB_RECENT) ? MSG_BROWSER_NO_RECENT : MSG_BROWSER_NO_FAVORITES)], MENU_LIST_X + 8, list_y, COLOR_DIM_TEXT, BG_NO_FILL);
 
   if (cover != NULL)
     blit_to_screen(cover, GBA_SCREEN_WIDTH, GBA_SCREEN_HEIGHT, MENU_IMAGE_X, MENU_IMAGE_Y);
 
-  draw_menu_scroll_bar(first, BROWSER_ROWS, list->num);
+  draw_menu_scroll_bar(list_y, first, rows, list->num);
   draw_menu_info(title, info);
 
-  x = draw_menu_key(x, confirm, MSG[(list->num != 0) && ((list->entry[selected].type == ENTRY_PARENT) || (list->entry[selected].type == ENTRY_FOLDER)) ? MSG_KEY_OPEN : MSG_KEY_SELECT]);
-  x = draw_menu_key(x, KEY_SQUARE, MSG[MSG_KEY_PARENT]);
+  x = draw_menu_key(x, confirm, MSG[((type == ENTRY_PARENT) || (type == ENTRY_FOLDER)) ? MSG_KEY_OPEN : MSG_KEY_SELECT]);
+
+  if ((is_rom != 0) && (list->num != 0) && ((type == ENTRY_GAME) || (type == ENTRY_FILE)))
+    x = draw_menu_key(x, KEY_TRIANGLE, MSG[MSG_KEY_FAVORITE]);
+
+  if ((is_rom == 0) || (browser_tab == TAB_GAMES))
+    x = draw_menu_key(x, KEY_SQUARE, MSG[MSG_KEY_PARENT]);
+
   x = draw_menu_key(x, cancel, MSG[(is_folder_mode != 0) ? MSG_KEY_USE_FOLDER : MSG_KEY_BACK]);
-  x = draw_menu_key(x, "L R", MSG[MSG_KEY_PAGE]);
+  x = draw_menu_key(x, (is_rom != 0) ? KEY_LEFT_RIGHT : "L R", MSG[MSG_KEY_PAGE]);
 
   // PSP controller - hold
   if (get_pad_input(PSP_CTRL_HOLD) != 0)
@@ -949,8 +1146,10 @@ static void draw_file_browser(const FileList *list, u32 selected, u32 first, con
 
 s32 load_file(const char **wildcards, char *result, char *default_dir_name)
 {
-  FileList list = { NULL, 0, 0 };
-  char path[MAX_PATH];
+  FileList folder_list = { NULL, 0, 0 };
+  FileList game_list = { NULL, 0, 0 };
+  char path[MAX_PATH] = "";
+  char game_path[MAX_PATH];
   char title[80];
   char info[160];
   char last_folder[MAX_FILE] = "";
@@ -960,6 +1159,10 @@ s32 load_file(const char **wildcards, char *result, char *default_dir_name)
   CoverSlot cover[MAX_COVERS];
   CoverSlot *kept_cover = NULL;
   u32 cover_count = 0;
+  const u32 old_tab = browser_tab;
+  u32 folder_selected = 0;
+  u32 must_read_folder = 1;
+  u32 rows = BROWSER_ROWS;
   u32 i;
 
   for (i = 0; (is_folder_mode == 0) && (wildcards[i] != NULL); i++)
@@ -971,62 +1174,91 @@ s32 load_file(const char **wildcards, char *result, char *default_dir_name)
   if (default_dir_name != NULL)
     chdir(default_dir_name);
 
-  // Without memory there are no covers
   if (is_rom != 0)
+  {
+    rows = BROWSER_ROWS_WITH_TABS;
+    load_favorite_games();
+
+    if (((browser_tab == TAB_RECENT) && (num_recent_games == 0)) || ((browser_tab == TAB_FAVORITES) && (num_favorite_games == 0)))
+      browser_tab = TAB_GAMES;
+
+    // Without memory there are no covers
     cover_count = init_covers(cover);
+  }
 
   if (cover_count != 0)
     set_cpu_clock(PSP_CLOCK_333);
 
   while (return_value == 1)
   {
+    const u32 is_folder_tab = (is_rom == 0) || (browser_tab == TAB_GAMES);
+    FileList *list = (is_folder_tab != 0) ? &folder_list : &game_list;
     u32 selected = 0;
     u32 first = 0;
     u32 described = ~0u;
     u32 idle_frames = 0;
     u32 repeat = 1;
 
-    if (getcwd(path, MAX_PATH - 1) == NULL)
+    if ((is_folder_tab != 0) && (must_read_folder != 0))
     {
-      return_value = -1;
-      break;
-    }
+      must_read_folder = 0;
+      free_file_list(list);
 
-    if ((path[0] == 0) || (path[strlen(path) - 1] != '/'))
-      strcat(path, "/");
-
-    if (read_file_list(&list, path, wildcards, is_rom) < 0)
-    {
-      return_value = -1;
-      break;
-    }
-
-    // The folder that we come from, or something that is not the way back
-    for (i = 0; (i < list.num) && (last_folder[0] != 0); i++)
-    {
-      if ((list.entry[i].type == ENTRY_FOLDER) && (strcmp(list.entry[i].name, last_folder) == 0))
-        selected = i;
-    }
-
-    if ((selected == 0) && (list.num > 1) && (list.entry[0].type == ENTRY_PARENT))
-    {
-      selected = 1;
-
-      // Better a game, if there are some
-      for (i = 1; (i < list.num) && (is_rom != 0) && (last_folder[0] == 0); i++)
+      if (getcwd(path, MAX_PATH - 1) == NULL)
       {
-        if (list.entry[i].type == ENTRY_FILE)
-        {
+        return_value = -1;
+        break;
+      }
+
+      if ((path[0] == 0) || (path[strlen(path) - 1] != '/'))
+        strcat(path, "/");
+
+      if (read_file_list(list, path, wildcards, is_rom) < 0)
+      {
+        return_value = -1;
+        break;
+      }
+
+      // The folder that we come from, or something that is not the way back
+      for (i = 0; (i < list->num) && (last_folder[0] != 0); i++)
+      {
+        if ((list->entry[i].type == ENTRY_FOLDER) && (strcmp(list->entry[i].name, last_folder) == 0))
           selected = i;
-          break;
+      }
+
+      if ((selected == 0) && (list->num > 1) && (list->entry[0].type == ENTRY_PARENT))
+      {
+        selected = 1;
+
+        // Better a game, if there are some
+        for (i = 1; (i < list->num) && (is_rom != 0) && (last_folder[0] == 0); i++)
+        {
+          if (list->entry[i].type == ENTRY_FILE)
+          {
+            selected = i;
+            break;
+          }
         }
       }
+
+      last_folder[0] = 0;
+    }
+    else if (is_folder_tab != 0)
+    {
+      // The same list as before
+      selected = folder_selected;
+    }
+    else
+    {
+      read_game_list(list, browser_tab);
     }
 
-    if (selected >= BROWSER_ROWS)
-      first = selected - (BROWSER_ROWS / 2);
+    if (is_rom != 0)
+      mark_favorite_games(list, path);
 
-    last_folder[0] = 0;
+    if (selected >= rows)
+      first = selected - (rows / 2);
+
     title[0] = info[0] = 0;
 
     // They were of another list
@@ -1035,79 +1267,105 @@ s32 load_file(const char **wildcards, char *result, char *default_dir_name)
 
     while (repeat != 0)
     {
-      const FileEntry *entry;
+      FileEntry *entry;
       const CoverSlot *slot;
+      GUI_ACTION_TYPE action;
       u32 page;
 
-      if ((described != selected) && (list.num != 0))
+      if ((described != selected) && (list->num != 0))
       {
-        get_file_info(&list.entry[selected], is_rom, title, info);
+        get_file_info(&list->entry[selected], is_rom, title, info);
         described = selected;
         idle_frames = 0;
       }
 
       // Not while the list is moving, because it takes a while
-      if ((list.num != 0) && (++idle_frames >= COVER_IDLE_FRAMES))
+      if ((list->num != 0) && (++idle_frames >= COVER_IDLE_FRAMES))
       {
         u32 index;
 
-        if (get_cover_to_load(cover, cover_count, list.num, selected, &index) != 0)
-          load_cover_slot(cover, cover_count, &list, index, selected);
+        if (get_cover_to_load(cover, cover_count, list->num, selected, &index) != 0)
+          load_cover_slot(cover, cover_count, list, index, selected);
       }
 
       slot = find_cover(cover, cover_count, selected);
 
-      draw_file_browser(&list, selected, first, path, title, info,
+      draw_file_browser(list, selected, first, path, title, info,
        ((slot != NULL) && (slot->state == COVER_LOADED)) ? slot->screen : NULL, is_folder_mode, is_rom);
 
       __draw_volume_status(1);
       flip_screen(1);
 
-      switch (get_gui_input())
+      action = get_gui_input();
+
+      switch (action)
       {
         case CURSOR_DOWN:
-          if (list.num != 0)
-            selected = (selected + 1) % list.num;
+          if (list->num != 0)
+            selected = (selected + 1) % list->num;
           break;
 
         case CURSOR_UP:
-          if (list.num != 0)
-            selected = (selected + list.num - 1) % list.num;
+          if (list->num != 0)
+            selected = (selected + list->num - 1) % list->num;
           break;
 
-        case CURSOR_RIGHT:
+        case CURSOR_LTRIGGER:
         case CURSOR_RTRIGGER:
-          page = selected + (BROWSER_ROWS - 1);
-          selected = (page < list.num) ? page : ((list.num != 0) ? (list.num - 1) : 0);
+          if (is_rom != 0)
+          {
+            if (is_folder_tab != 0)
+              folder_selected = selected;
+
+            browser_tab = (browser_tab + ((action == CURSOR_RTRIGGER) ? 1 : (BROWSER_TABS - 1))) % BROWSER_TABS;
+            repeat = 0;
+            break;
+          }
+
+          if (action == CURSOR_LTRIGGER)
+          {
+            selected = (selected > (rows - 1)) ? (selected - (rows - 1)) : 0;
+            break;
+          }
+
+          // fall through
+
+        case CURSOR_RIGHT:
+          page = selected + (rows - 1);
+          selected = (page < list->num) ? page : ((list->num != 0) ? (list->num - 1) : 0);
           break;
 
         case CURSOR_LEFT:
-        case CURSOR_LTRIGGER:
-          selected = (selected > (BROWSER_ROWS - 1)) ? (selected - (BROWSER_ROWS - 1)) : 0;
+          selected = (selected > (rows - 1)) ? (selected - (rows - 1)) : 0;
           break;
 
         case CURSOR_SELECT:
-          if (list.num == 0)
+          if (list->num == 0)
             break;
 
-          entry = &list.entry[selected];
+          entry = &list->entry[selected];
 
           if (entry->type == ENTRY_FILE)
           {
             strcpy(result, entry->name);
             return_value = 0;
           }
-          else if (entry->type == ENTRY_RECENT)
+          else if (entry->type == ENTRY_GAME)
           {
             if (file_exists(entry->name) != 0)
             {
               strcpy(result, entry->name);
               return_value = 0;
             }
-            else
+            else if (browser_tab == TAB_RECENT)
             {
               // It is not there anymore: read the list again without it
               remove_recent_game(selected);
+            }
+            else
+            {
+              // Only the user removes a favorite. The file may come back.
+              break;
             }
           }
           else
@@ -1116,6 +1374,7 @@ s32 load_file(const char **wildcards, char *result, char *default_dir_name)
               get_last_folder(path, last_folder);
 
             chdir(entry->name);
+            must_read_folder = 1;
           }
 
           if (return_value == 0)
@@ -1125,10 +1384,11 @@ s32 load_file(const char **wildcards, char *result, char *default_dir_name)
           break;
 
         case CURSOR_BACK:
-          if (is_root_directory(path) == 0)
+          if ((is_folder_tab != 0) && (is_root_directory(path) == 0))
           {
             get_last_folder(path, last_folder);
             chdir("..");
+            must_read_folder = 1;
             repeat = 0;
           }
           break;
@@ -1136,6 +1396,12 @@ s32 load_file(const char **wildcards, char *result, char *default_dir_name)
         case CURSOR_EXIT:
           return_value = -1;
           repeat = 0;
+          break;
+
+        case CURSOR_FAVORITE:
+          // It stays in the list, so that a mistake can be undone
+          if ((is_rom != 0) && (list->num != 0) && (get_game_path(&list->entry[selected], path, game_path) != 0))
+            list->entry[selected].is_favorite = change_favorite_game(game_path);
           break;
 
         case CURSOR_DEFAULT:
@@ -1146,14 +1412,17 @@ s32 load_file(const char **wildcards, char *result, char *default_dir_name)
       // Keep the selected file in the screen
       if (selected < first)
         first = selected;
-      else if (selected >= (first + BROWSER_ROWS))
-        first = selected - (BROWSER_ROWS - 1);
+      else if (selected >= (first + rows))
+        first = selected - (rows - 1);
     }
 
-    free_file_list(&list);
   }
 
-  free_file_list(&list);
+  free_file_list(&folder_list);
+  free_file_list(&game_list);
+
+  if (browser_tab != old_tab)
+    save_picture_config_file();
 
   if (cover_count != 0)
     set_cpu_clock(PSP_CLOCK_222);
@@ -2810,6 +3079,7 @@ u32 menu(void)
         break;
 
       case CURSOR_DEFAULT:
+      case CURSOR_FAVORITE:
       case CURSOR_NONE:
         break;
     }
@@ -3169,7 +3439,7 @@ static s32 save_picture_config_file(void)
     PICTURE_CONFIG_ID, option_color_profile, option_brightness, option_contrast, option_saturation,
     (u32)option_temperature, option_color_r, option_color_g, option_color_b, option_backlight,
     // These are not of the picture. 0 is what the old versions saved.
-    (option_shortcuts == 0), option_shortcut_triangle + 1, option_shortcut_square + 1
+    (option_shortcuts == 0), option_shortcut_triangle + 1, option_shortcut_square + 1, browser_tab
   };
   char path[MAX_PATH];
   SceUID file;
@@ -3224,6 +3494,8 @@ void load_picture_config_file(void)
 
       if ((options[12] != 0) && (options[12] <= SHORTCUTS))
         option_shortcut_square = options[12] - 1;
+
+      browser_tab = options[13] % BROWSER_TABS;
     }
   }
 
