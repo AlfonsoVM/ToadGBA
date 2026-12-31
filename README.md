@@ -205,10 +205,10 @@ You get `build/EBOOT.PBP` and `build/ToadGBA.prx`. There is more in
 
 ## Thanks
 
-- **[gpSP](https://github.com/HACKERCHANNEL/gpsp)**, by *Exophase*: the original GBA
+- **[gpSP](https://github.com/notaz/gpsp)**, by *Exophase*: the original GBA
   emulator for PSP.
-- **[gpSP Kai](https://github.com/uofw/gpsp)**, by *takka*.
-- **[TempGBA](https://github.com/Nebuleon/TempGBA)**, by *Nebuleon*, *Normmatt* and
+- **gpSP Kai**, by *takka*.
+- **[TempGBA](https://gamebrew.org/wiki/TempGBA)**, by *Nebuleon*, *Normmatt* and
   *BassAceGold*, and **TempGBA4PSP-mod**.
 - **[FrogGBA](https://github.com/tzubertowski/FrogGBA)**, by *tzubertowski*: overlays,
   recent games and much of the base of ToadGBA.
