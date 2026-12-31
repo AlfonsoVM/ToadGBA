@@ -214,6 +214,8 @@ Salen `build/EBOOT.PBP` y `build/ToadGBA.prx`. Hay más información, en inglés
   los juegos recientes y buena parte de la base de ToadGBA.
 - **[BIOS de Cult-of-GBA](https://github.com/Cult-of-GBA/BIOS)**, de *DenSinH* y
   *fleroviux* (licencia MIT).
+- **[u/austinswagger](https://www.reddit.com/user/austinswagger/)**, de Reddit, que avisó de que existía una BIOS de
+  código abierto. Gracias a eso, ToadGBA funciona sin tener que buscar una.
 - *Pokefan531* y *hunterk*, por los perfiles de color de los shaders de libretro (dominio
   público).
 - **[mGBA](https://mgba.io)**, de *endrift*: la referencia para comprobar que los juegos
