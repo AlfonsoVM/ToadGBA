@@ -177,7 +177,8 @@ modified.
   PSP-3000, says what is wrong, and decides what is published. He does not review the code line by
   line.
 - **How it is checked:** every change is compiled and passes 38 automatic tests on a PC
-  emulator. For v1.1, about one minute of 910 games was also compared with mGBA. This finds
+  emulator. For v1.1, the beginning of many games was also compared
+  automatically with mGBA. This finds
   many mistakes, but not all, and it does not replace playing on a real PSP.
 - **What it is built on:** ToadGBA stands on years of work by the people in
   [Thanks](#thanks). The emulator that they wrote is still the base of this one.

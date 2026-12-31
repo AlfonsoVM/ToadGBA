@@ -24,11 +24,13 @@ sound, and many games that failed now work.
   Thanks to [u/austinswagger](https://www.reddit.com/user/austinswagger/) for telling us that it existed.
 - **More speed.** Most of the drawing and the translation of the games has been reworked.
   On a PSP-3000, Golden Sun and Bruce Lee run much better than before.
-- **Checked game by game.** About one minute of 910 games was compared with the mGBA
-  emulator on a PC, and the differences that repeated were fixed.
+- **Checked with many games.** The beginning of many games was compared automatically with
+  the mGBA emulator on a PC, and the differences that repeated were fixed. This does not
+  guarantee that every game works from start to end.
 - **Pokémon Unbound** (v2.1.1.1) works, tested at the request of
   [u/Vihaan_85](https://www.reddit.com/user/Vihaan_85/): it starts, saves, loads and plays
-  its first battle well. Only the beginning of the game was tested, on a PC emulator.
+  its first battle well. It was tested on a PSP-3000 and on a PC
+  emulator, but not the whole game.
 
 ### Picture
 
@@ -105,11 +107,13 @@ imagen y sonido, y muchos juegos que fallaban ya funcionan.
   Gracias a [u/austinswagger](https://www.reddit.com/user/austinswagger/) por avisar de que existía.
 - **Más velocidad.** Se ha rehecho gran parte del dibujo y de la traducción de los juegos.
   En una PSP-3000, Golden Sun y Bruce Lee van mucho mejor que antes.
-- **Comprobado juego a juego.** Se ha comparado cerca de un minuto de 910 juegos con el
-  emulador mGBA en un PC, y se han corregido las diferencias que se repetían.
+- **Comprobado con muchos juegos.** Se ha comparado automáticamente el principio de muchos
+  juegos con el emulador mGBA en un PC, y se han corregido las diferencias que se repetían.
+  No garantiza que todos funcionen enteros.
 - **Pokémon Unbound** (v2.1.1.1) funciona, probado a petición de
   [u/Vihaan_85](https://www.reddit.com/user/Vihaan_85/): arranca, guarda, carga y juega
-  bien su primer combate. Solo se ha probado el principio, en un emulador de PC.
+  bien su primer combate. Se ha probado en una PSP-3000 y en un emulador
+  de PC, pero no el juego entero.
 
 ### Imagen
 

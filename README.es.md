@@ -180,7 +180,8 @@ pueden estar modificadas.
 - **Quién decide:** AlfonsoVM elige qué se hace, juega a las versiones de prueba en una
   PSP-3000 real, dice qué está mal y decide qué se publica. No revisa el código línea a línea.
 - **Cómo se comprueba:** cada cambio se compila y pasa 38 pruebas automáticas en un
-  emulador de PC. Para la v1.1, además, se ha comparado cerca de un minuto de 910 juegos
+  emulador de PC. Para la v1.1, además, se ha comparado automáticamente el principio de
+  muchos juegos
   con mGBA. Esto encuentra muchos errores, pero no todos, y no sustituye a jugar en una PSP
   de verdad.
 - **De dónde viene:** ToadGBA se apoya en años de trabajo de las personas que salen
