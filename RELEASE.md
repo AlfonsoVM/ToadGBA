@@ -26,6 +26,9 @@ sound, and many games that failed now work.
   On a PSP-3000, Golden Sun and Bruce Lee run much better than before.
 - **Checked game by game.** About one minute of 910 games was compared with the mGBA
   emulator on a PC, and the differences that repeated were fixed.
+- **Pokémon Unbound** (v2.1.1.1) works, tested at the request of
+  [u/Vihaan_85](https://www.reddit.com/user/Vihaan_85/): it starts, saves, loads and plays
+  its first battle well. Only the beginning of the game was tested, on a PC emulator.
 
 ### Picture
 
@@ -104,6 +107,9 @@ imagen y sonido, y muchos juegos que fallaban ya funcionan.
   En una PSP-3000, Golden Sun y Bruce Lee van mucho mejor que antes.
 - **Comprobado juego a juego.** Se ha comparado cerca de un minuto de 910 juegos con el
   emulador mGBA en un PC, y se han corregido las diferencias que se repetían.
+- **Pokémon Unbound** (v2.1.1.1) funciona, probado a petición de
+  [u/Vihaan_85](https://www.reddit.com/user/Vihaan_85/): arranca, guarda, carga y juega
+  bien su primer combate. Solo se ha probado el principio, en un emulador de PC.
 
 ### Imagen
 
