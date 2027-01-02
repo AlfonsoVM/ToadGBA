@@ -183,9 +183,9 @@
       "you load.",
     [MSG_HELP_STACK] = "Leave it on. Turn it off only if a\ngame fails.",
     [MSG_HELP_SPRITE_LIMIT] =
-      "As on the GBA, a line with too many\n"
-      "sprites does not show all. Off shows\n"
-      "all of them. Saved for each game.",
+      "Off shows all the sprites. On, a line\n"
+      "with too many does not show all, as on\n"
+      "the GBA. Saved for each game.",
     [MSG_FRAMESKIP_AUTO] = "Auto",
     [MSG_FRAMESKIP_MANUAL] = "Always",
     [MSG_FRAMESKIP_OFF] = "Off",

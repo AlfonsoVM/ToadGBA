@@ -183,9 +183,9 @@
       "cargues.",
     [MSG_HELP_STACK] = "Déjalo en Sí. Quítalo solo si un\njuego falla.",
     [MSG_HELP_SPRITE_LIMIT] =
-      "Como en la GBA, si hay demasiados en\n"
-      "una línea faltan algunos. En No salen\n"
-      "todos. Se guarda para cada juego.",
+      "En No salen todos. En Sí, si hay\n"
+      "demasiados en una línea faltan algunos,\n"
+      "como en la GBA. Se guarda por juego.",
     [MSG_FRAMESKIP_AUTO] = "Auto",
     [MSG_FRAMESKIP_MANUAL] = "Siempre",
     [MSG_FRAMESKIP_OFF] = "No",

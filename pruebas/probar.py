@@ -27,6 +27,7 @@ PRUEBAS = {
     "franjas": None,   # ROM propia, pruebas/franjas/franjas.s
     "sprites": None,   # ROM propia, pruebas/sprites/sprites.s
     "sprites2": None,  # la misma, con OAM libre en H-Blank
+    "sprites3": None,  # la primera, sin el límite de sprites
 }
 MODELOS = {"1000": 0, "3000": 1}   # PSPModel en ppsspp.ini
 AQUI = Path(__file__).resolve().parent
@@ -74,6 +75,10 @@ def ejecutar(nombre, rom, modelo, a, trabajo):
     # Los colores del juego, sin perfil: TGC1, perfil, brillo, contraste, saturacion...
     (d / "picture.cfg").write_bytes(struct.pack("<16I", 0x31434754, 0, 100, 100, 100, 0,
         100, 100, 100, *[0] * 7))
+    # El límite de sprites viene desactivado. Va en el archivo del juego, con el volumen
+    if nombre in ("sprites", "sprites2"):
+        (d / "cfg/t.cfg").write_bytes(struct.pack("<23I", 0, 100, 0, 2, 0, 3, 10 + 2 * 11,
+            14, 4, 5, 15, 6, 7, 1, 2, 0, 3, 9, 8, 0, 1, 2, 3))
     (d / "lastPlayed").write_bytes(b"ms0:/PSP/GAME/ToadGBA/roms/t.gba")
     ini = trabajo / f"modelo-{modelo}.ini"
     ini.write_text(f"[SystemParam]\nPSPModel = {MODELOS[modelo]}\n")
@@ -110,6 +115,7 @@ def main():
         ensamblar(AQUI / n / f"{n}.s", a.salida / f"{n}.gba")
     ensamblar(AQUI / "afin/afin.s", a.salida / "giro.gba", "--defsym", "GIRO=1")
     ensamblar(AQUI / "sprites/sprites.s", a.salida / "sprites2.gba", "--defsym", "LIBRE=1")
+    shutil.copy(a.salida / "sprites.gba", a.salida / "sprites3.gba")
     filas, fallos = [], 0
     for nombre, ruta in PRUEBAS.items():
         ref = AQUI / "referencias" / f"{nombre}.png"
