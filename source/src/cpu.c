@@ -3333,6 +3333,101 @@ static u32 is_idle_loop(const u16 *opcodes, u32 block_start, u32 loop_start, u32
   return (read_before & written) == 0;
 }
 
+// The same for ARM code
+
+#define IDLE_LOOP_MAX_SIZE_ARM  (6 * 4)
+
+static u32 is_idle_loop_arm(const u32 *opcodes, u32 block_start, u32 loop_start, u32 branch_pc)
+{
+  u32 written = 0;
+  u32 read_before = 0;
+  u32 pc;
+
+  if ((loop_start < block_start) || (loop_start > branch_pc) || ((branch_pc - loop_start) > IDLE_LOOP_MAX_SIZE_ARM))
+    return 0;
+
+  // It has to end with B, with any condition
+  if ((opcodes[(branch_pc - block_start) >> 2] & 0x0F000000) != 0x0A000000)
+    return 0;
+
+  for (pc = loop_start; pc < branch_pc; pc += 4)
+  {
+    const u32 opcode = opcodes[(pc - block_start) >> 2];
+    const u32 rn = 1 << ((opcode >> 16) & 0x0F);
+    const u32 rd = 1 << ((opcode >> 12) & 0x0F);
+    const u32 rm = 1 << (opcode & 0x0F);
+    u32 reads = rn, writes = rd;
+
+    // B out of the loop, after it
+    if (((opcode & 0x0F000000) == 0x0A000000) && ((opcode & 0x00800000) == 0) &&
+     ((pc + 8 + ((opcode & 0x007FFFFF) << 2)) > branch_pc))
+      continue;
+
+    if ((opcode >> 28) != 0x0E)
+      return 0;
+
+    if ((opcode & 0x0E000090) == 0x00000090)            // LDRH, LDRSB, LDRSH rd, [rn, offset]
+    {
+      if (((opcode & 0x01300000) != 0x01100000) || ((opcode & 0x60) == 0))
+        return 0;
+
+      if ((opcode & 0x00400000) == 0)
+        reads |= rm;
+    }
+    else if ((opcode & 0x0C000000) == 0x04000000)       // LDR, LDRB rd, [rn, offset]
+    {
+      if ((opcode & 0x01300000) != 0x01100000)
+        return 0;
+
+      if ((opcode & 0x02000000) != 0)
+      {
+        if ((opcode & 0x0FF0) == 0x0060)                // RRX uses the C flag
+          return 0;
+
+        reads |= rm;
+      }
+    }
+    else if ((opcode & 0x0C000000) == 0x00000000)       // Data processing
+    {
+      const u32 operation = (opcode >> 21) & 0x0F;
+
+      if ((operation >= 5) && (operation <= 7))         // ADC, SBC, RSC use the C flag
+        return 0;
+
+      if ((operation >= 8) && (operation <= 11))
+      {
+        if ((opcode & 0x00100000) == 0)                 // MRS, MSR, BX
+          return 0;
+
+        writes = (opcode & 0xF000) ? rd : 0;
+      }
+
+      if ((operation == 13) || (operation == 15))       // MOV, MVN
+        reads = 0;
+
+      if ((opcode & 0x02000000) == 0)
+      {
+        if (((opcode & 0x10) != 0) || ((opcode & 0x0FF0) == 0x0060))
+          return 0;
+
+        reads |= rm;
+      }
+    }
+    else
+    {
+      return 0;
+    }
+
+    if ((writes & 0x8000) != 0)
+      return 0;
+
+    read_before |= reads & ~written;
+    written |= writes;
+  }
+
+  return (read_before & written) == 0;
+}
+
 // Some games jump to many different places of the same unrolled loop in RAM. With a block
 // from each one to the end of the loop, the cache for RAM is full several times per second.
 // When that happens, the ARM blocks end at every 256 bytes, so all of them share the rest.
