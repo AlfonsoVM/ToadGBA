@@ -637,7 +637,7 @@ const u8 arm_to_mips_reg[] =
   is_idle_loop(opcodes.thumb, block_start_pc, new_pc, pc)                     \
 
 #define is_idle_branch_arm(new_pc)                                            \
-  (0)                                                                         \
+  is_idle_loop_arm(opcodes.arm, block_start_pc, new_pc, pc)                   \
 
 #define generate_branch_no_cycle_update(type, writeback_location, new_pc)     \
 {                                                                             \
