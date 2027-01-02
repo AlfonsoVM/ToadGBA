@@ -2063,7 +2063,7 @@ static void restore_defaults(void)
   option_clock_speed         = PSP_CLOCK_AUTO;
   option_sound_volume        = 10;
   option_stack_optimize      = 1;
-  option_sprite_limit        = 1;
+  option_sprite_limit        = 0;
   option_boot_mode           = 0;
   option_update_backup       = 1;
   option_screen_capture_format = 0;
@@ -3284,8 +3284,9 @@ static s32 save_game_config_file(void)
     file_options[3] = option_frameskip_type;
     file_options[4] = option_frameskip_value;
     file_options[5] = option_clock_speed + CLOCK_CONFIG_CHOSEN;
-    // The versions before v1.2 read the volume in the same way, and ignore the rest
-    file_options[6]  = option_sound_volume + ((option_sprite_limit == 0) ? 11 : 0);
+    // The versions before v1.2 read the volume in the same way, and ignore the rest.
+    // 0: never chosen (off), 1: off in v1.2-b1, 2: on
+    file_options[6]  = option_sound_volume + ((option_sprite_limit != 0) ? (2 * 11) : 0);
 
     for (i = 0; i < 16; i++)
     {
@@ -3420,7 +3421,7 @@ s32 load_game_config_file(void)
       option_frameskip_value = file_options[4];
       option_clock_speed     = read_clock_speed(file_options[5]);
       option_sound_volume   = file_options[6] % 11;
-      option_sprite_limit   = ((file_options[6] / 11) % 2) ^ 1;
+      option_sprite_limit   = ((file_options[6] / 11) % 3) == 2;
 
       for (i = 0; i < 16; i++)
       {
@@ -3452,7 +3453,7 @@ s32 load_game_config_file(void)
   option_frameskip_type = FRAMESKIP_SMART;
   option_frameskip_value = 3;
   option_clock_speed = PSP_CLOCK_AUTO;
-  option_sprite_limit = 1;
+  option_sprite_limit = 0;
 
   return -1;
 }
