@@ -1,0 +1,15 @@
+Prueba del segundo procesador de la PSP para ToadGBA (b1)
+
+1. Copia la carpeta ToadGBA_ME en PSP/GAME de la tarjeta.
+2. Abre "ToadGBA - prueba ME" y pulsa X. Dura algo mas de un minuto.
+3. Al final te pide suspender y encender. Si no quieres, pulsa O.
+4. El resultado queda en PSP/GAME/ToadGBA_ME/resultado.txt.
+
+Si se cuelga, manten el interruptor de encendido 10 segundos para apagar.
+El archivo dice en que paso se quedo.
+
+No modifica ToadGBA, tus juegos, tus partidas ni la memoria interna.
+Solo escribe resultado.txt y kcall.prx en su propia carpeta.
+
+El arranque del procesador es de psp-media-engine-custom-core, de mcidclan
+(m-c/d), con licencia MIT. Esta en LICENCIA-me-core.txt.
