@@ -1571,8 +1571,9 @@ u32 execute_spsr_restore_body(u32 address)
 
 #define arm_generate_op_load_no()                                             \
 
+// The PC is read one cycle later, that is 4 bytes more, if the shift is in a register
 #define arm_op_check_yes()                                                    \
-  check_load_reg_pc(arm_reg_a1, rn, 8)                                        \
+  check_load_reg_pc(arm_reg_a1, rn, (((opcode & 0x02000010) == 0x10) ? 12 : 8))\
 
 #define arm_op_check_no()                                                     \
 
@@ -1680,6 +1681,15 @@ u32 execute_spsr_restore_body(u32 address)
   arm_generate_op_##type(name, yes);                                          \
                                                                               \
   cycle_arm_data_proc_test_##type();                                          \
+                                                                              \
+  /* Rd = R15 (old CMPP, TEQP...) copies SPSR to CPSR. It does not jump, but  \
+     the block ends here. */                                                  \
+  if ((opcode & 0x0000F000) == 0x0000F000)                                    \
+  {                                                                           \
+    generate_load_pc(reg_a0, (pc + 4));                                       \
+    mips_emit_jal(mips_absolute_offset(execute_spsr_restore));                \
+    generate_cycle_update_force();                                            \
+  }                                                                           \
 }                                                                             \
 
 #define arm_data_proc_unary(name, type, flags_op)                             \
@@ -1813,10 +1823,22 @@ u32 execute_store_cpsr_body(u32 _cpsr, u32 store_mask)
   generate_store_reg(reg_rv, rd);                                             \
   check_store_reg_pc_no_flags(rd);                                            \
 
+// STR with writeback where Rd = Rn: the value stored is the one before the writeback
+#define arm_access_memory_store_base                                          \
+ (((opcode & 0x00100000) == 0) && ((opcode & 0x01200000) != 0x01000000) &&    \
+  (((opcode >> 16) & 0x0F) == ((opcode >> 12) & 0x0F)))                       \
+
 #define arm_access_memory_store(mem_type)                                     \
   cycle_count += pFETCH_WS32N(pc >> 24);                                      \
   generate_load_pc(reg_a2, (pc + 4));                                         \
-  generate_load_reg_pc(reg_a1, rd, 12);                                       \
+  if (arm_access_memory_store_base)                                           \
+  {                                                                           \
+    generate_mov(reg_a1, reg_rv);                                             \
+  }                                                                           \
+  else                                                                        \
+  {                                                                           \
+    generate_load_reg_pc(reg_a1, rd, 12);                                     \
+  }                                                                           \
   mips_emit_jal(mips_absolute_offset(execute_store_##mem_type));              \
   generate_cycle_update_force();                                              \
 
@@ -1887,6 +1909,10 @@ u32 execute_store_cpsr_body(u32 _cpsr, u32 store_mask)
 
 #define arm_access_memory(access_type, direction, adjust_op, mem_type, offset_type) \
 {                                                                             \
+  if (arm_access_memory_store_base)                                           \
+  {                                                                           \
+    generate_load_reg(reg_rv, ((opcode >> 16) & 0x0F));                       \
+  }                                                                           \
   arm_data_trans_##offset_type(adjust_op, direction);                         \
   arm_access_memory_##access_type(mem_type);                                  \
 }                                                                             \
@@ -1897,34 +1923,7 @@ u32 execute_store_cpsr_body(u32 _cpsr, u32 store_mask)
 
 void force_user_mode_body(CPU_MODE_TYPE cpu_mode, CPU_MODE_TYPE new_mode)
 {
-  u32 i;
-  u32 *reg_base;
-
-  reg_base = reg_mode[cpu_mode];
-
-  if (new_mode != MODE_FIQ)
-  {
-    reg_base[5] = reg[REG_SP];
-    reg_base[6] = reg[REG_LR];
-  }
-  else
-  {
-    for (i = 8; i < 15; i++)
-      reg_base[i - 8] = reg[i];
-  }
-
-  reg_base = reg_mode[new_mode];
-
-  if (cpu_mode != MODE_FIQ)
-  {
-    reg[REG_SP] = reg_base[5];
-    reg[REG_LR] = reg_base[6];
-  }
-  else
-  {
-    for (i = 8; i < 15; i++)
-      reg[i] = reg_base[i - 8];
-  }
+  swap_mode_registers(cpu_mode, new_mode);
 }
 
 #define arm_block_memory_force_user_yes_load_prologue()                       \
@@ -1959,8 +1958,20 @@ void force_user_mode_body(CPU_MODE_TYPE cpu_mode, CPU_MODE_TYPE new_mode)
   generate_function_call_swap_delay(execute_aligned_load32);                  \
   generate_store_reg(reg_rv, i);                                              \
 
+// If the base is the first register of the list, its old value is stored. If it is
+// another one, the new value is. base_change is 0 if it is not the first one.
+#define arm_block_memory_load_stored_reg(ireg)                                \
+  if ((i == rn) && (base_change != 0))                                        \
+  {                                                                           \
+    mips_emit_addiu(ireg, base_reg, -base_change);                            \
+  }                                                                           \
+  else                                                                        \
+  {                                                                           \
+    generate_load_reg_pc(ireg, i, 12);                                        \
+  }                                                                           \
+
 #define arm_block_memory_store()                                              \
-  generate_load_reg_pc(reg_a1, i, 12);                                        \
+  arm_block_memory_load_stored_reg(reg_a1);                                   \
   generate_function_call_swap_delay(execute_aligned_store32);                 \
 
 #define arm_block_memory_final_load()                                         \
@@ -1970,7 +1981,7 @@ void force_user_mode_body(CPU_MODE_TYPE cpu_mode, CPU_MODE_TYPE new_mode)
 
 #define arm_block_memory_final_store()                                        \
   generate_load_pc(reg_a2, (pc + 4));                                         \
-  generate_load_reg_pc(reg_a1, i, 12);                                        \
+  arm_block_memory_load_stored_reg(reg_a1);                                   \
   mips_emit_jal(mips_absolute_offset(execute_store_u32));                     \
   generate_cycle_update_force();                                              \
 
@@ -2003,6 +2014,11 @@ void force_user_mode_body(CPU_MODE_TYPE cpu_mode, CPU_MODE_TYPE new_mode)
 #define arm_block_memory_sp_store()                                           \
 {                                                                             \
   u32 store_reg = i;                                                          \
+  if ((i == rn) && (base_change != 0))                                        \
+  {                                                                           \
+    store_reg = arm_reg_a0;                                                   \
+    mips_emit_addiu(reg_a0, base_reg, -base_change);                          \
+  }                                                                           \
   check_load_reg_pc(arm_reg_a0, store_reg, 12);                               \
   mips_emit_sw(arm_to_mips_reg[store_reg], reg_a1, offset);                   \
 }                                                                             \
@@ -2035,18 +2051,27 @@ void force_user_mode_body(CPU_MODE_TYPE cpu_mode, CPU_MODE_TYPE new_mode)
   mips_emit_addiu(reg_a2, base_reg, 4)                                        \
 
 #define arm_block_memory_address_offset_down_a()                              \
-  mips_emit_addiu(reg_a2, base_reg, (-((word_bit_count(reg_list) - 1) << 2))) \
+  mips_emit_addiu(reg_a2, base_reg, (-((list_size - 1) << 2)))                \
 
 #define arm_block_memory_address_offset_down_b()                              \
-  mips_emit_addiu(reg_a2, base_reg, (-(word_bit_count(reg_list) << 2)))       \
+  mips_emit_addiu(reg_a2, base_reg, (-(list_size << 2)))                      \
 
 #define arm_block_memory_address_writeback_no()
 
 #define arm_block_memory_address_writeback_up()                               \
-  mips_emit_addiu(base_reg, base_reg, (word_bit_count(reg_list) << 2))        \
+  mips_emit_addiu(base_reg, base_reg, (list_size << 2))                       \
 
 #define arm_block_memory_address_writeback_down()                             \
-  mips_emit_addiu(base_reg, base_reg, (-(word_bit_count(reg_list) << 2)))     \
+  mips_emit_addiu(base_reg, base_reg, (-(list_size << 2)))                    \
+
+#define arm_block_memory_base_change_no()                                     \
+  0                                                                           \
+
+#define arm_block_memory_base_change_up()                                     \
+  ((s32)(list_size << 2))                                                     \
+
+#define arm_block_memory_base_change_down()                                   \
+  (-(s32)(list_size << 2))                                                    \
 
 #define arm_block_memory_address_load(offset_type, writeback_type)            \
   arm_block_memory_address_offset_##offset_type();                            \
@@ -2059,6 +2084,10 @@ void force_user_mode_body(CPU_MODE_TYPE cpu_mode, CPU_MODE_TYPE new_mode)
 #define arm_block_memory_address_store(offset_type, writeback_type)           \
   arm_block_memory_address_offset_##offset_type();                            \
   arm_block_memory_address_writeback_##writeback_type();                      \
+  if ((reg_list & ((2 << rn) - 1)) == (1 << rn))                              \
+  {                                                                           \
+    base_change = arm_block_memory_base_change_##writeback_type();            \
+  }                                                                           \
 
 #define arm_block_memory_writeback_no()
 
@@ -2081,6 +2110,7 @@ void force_user_mode_body(CPU_MODE_TYPE cpu_mode, CPU_MODE_TYPE new_mode)
   arm_decode_block_trans();                                                   \
   u32 i;                                                                      \
   u32 offset = 0;                                                             \
+  s32 base_change __attribute__((unused)) = 0;                                \
   u32 base_reg = arm_to_mips_reg[rn];                                         \
                                                                               \
   arm_block_memory_force_user_##s_bit##_##access_type##_prologue();           \
@@ -2378,9 +2408,19 @@ void force_user_mode_body(CPU_MODE_TYPE cpu_mode, CPU_MODE_TYPE new_mode)
   generate_function_call_swap_delay(execute_aligned_load32);                  \
   generate_store_reg(reg_rv, i);                                              \
 
+#define thumb_block_memory_load_stored_reg(ireg)                              \
+  if ((i == rn) && (base_change != 0))                                        \
+  {                                                                           \
+    mips_emit_addiu(ireg, base_reg, -base_change);                            \
+  }                                                                           \
+  else                                                                        \
+  {                                                                           \
+    generate_load_reg(ireg, i);                                               \
+  }                                                                           \
+
 #define thumb_block_memory_store()                                            \
   mips_emit_jal(mips_absolute_offset(execute_aligned_store32));               \
-  generate_load_reg(reg_a1, i);                                               \
+  thumb_block_memory_load_stored_reg(reg_a1);                                 \
 
 #define thumb_block_memory_final_load()                                       \
   generate_load_pc(reg_a1, (pc + 4));                                         \
@@ -2389,7 +2429,7 @@ void force_user_mode_body(CPU_MODE_TYPE cpu_mode, CPU_MODE_TYPE new_mode)
 
 #define thumb_block_memory_final_store()                                      \
   generate_load_pc(reg_a2, (pc + 2));                                         \
-  generate_load_reg(reg_a1, i);                                               \
+  thumb_block_memory_load_stored_reg(reg_a1);                                 \
   mips_emit_jal(mips_absolute_offset(execute_store_u32));                     \
   generate_cycle_update_force();                                              \
 
@@ -2489,6 +2529,10 @@ void force_user_mode_body(CPU_MODE_TYPE cpu_mode, CPU_MODE_TYPE new_mode)
 #define thumb_block_memory_offset_store(offset_type)                          \
   thumb_block_memory_address_offset_##offset_type();                          \
   thumb_block_memory_address_writeback_##offset_type();                       \
+  if ((rn < 8) && ((reg_list & ((2 << rn) - 1)) == (1 << rn)))                \
+  {                                                                           \
+    base_change = (s32)(bit_count[reg_list] << 2);                            \
+  }                                                                           \
 
 #define thumb_block_memory_writeback_load()                                   \
 
@@ -2505,6 +2549,7 @@ void force_user_mode_body(CPU_MODE_TYPE cpu_mode, CPU_MODE_TYPE new_mode)
   u32 i;                                                                      \
   u32 offset = 0;                                                             \
   u32 rn = REG_SP;                                                            \
+  s32 base_change __attribute__((unused)) = 0;                                \
   u32 base_reg = arm_to_mips_reg[rn];                                         \
                                                                               \
   thumb_block_memory_offset_##access_type(offset_type);                       \
@@ -2556,13 +2601,38 @@ void force_user_mode_body(CPU_MODE_TYPE cpu_mode, CPU_MODE_TYPE new_mode)
   }                                                                           \
 }                                                                             \
 
+// Empty list: only R15 is transferred, and the base changes as with 16 registers
+#define thumb_block_memory_empty_load()                                       \
+{                                                                             \
+  generate_load_reg(reg_a0, ((opcode >> 8) & 0x07));                          \
+  mips_emit_addiu(arm_to_mips_reg[(opcode >> 8) & 0x07], reg_a0, 0x40);       \
+  generate_load_pc(reg_a1, (pc + 4));                                         \
+  generate_function_call_swap_delay(execute_load_u32);                        \
+  generate_mov(reg_a0, reg_rv);                                               \
+  generate_indirect_branch_cycle_update(thumb);                               \
+}                                                                             \
+
+#define thumb_block_memory_empty_store()                                      \
+{                                                                             \
+  generate_load_reg(reg_a0, ((opcode >> 8) & 0x07));                          \
+  mips_emit_addiu(arm_to_mips_reg[(opcode >> 8) & 0x07], reg_a0, 0x40);       \
+  generate_load_pc(reg_a2, (pc + 2));                                         \
+  generate_load_pc(reg_a1, (pc + 6));                                         \
+  mips_emit_jal(mips_absolute_offset(execute_store_u32));                     \
+  generate_cycle_update_force();                                              \
+}                                                                             \
+
 #define thumb_block_memory(access_type, offset_type)                          \
+if ((opcode & 0xFF) == 0)                                                     \
+  thumb_block_memory_empty_##access_type()                                    \
+else                                                                          \
 {                                                                             \
   thumb_decode_rlist();                                                       \
                                                                               \
   u32 i;                                                                      \
   u32 offset = 0;                                                             \
   u32 rn = (opcode >> 8) & 0x07;                                              \
+  s32 base_change __attribute__((unused)) = 0;                                \
   u32 base_reg = arm_to_mips_reg[rn];                                         \
                                                                               \
   thumb_block_memory_offset_##access_type(offset_type);                       \
