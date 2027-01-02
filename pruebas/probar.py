@@ -25,6 +25,8 @@ PRUEBAS = {
     "mezcla": None,    # ROM propia, pruebas/mezcla/mezcla.s
     "copia": None,     # ROM propia, pruebas/copia/copia.s
     "franjas": None,   # ROM propia, pruebas/franjas/franjas.s
+    "sprites": None,   # ROM propia, pruebas/sprites/sprites.s
+    "sprites2": None,  # la misma, con OAM libre en H-Blank
 }
 MODELOS = {"1000": 0, "3000": 1}   # PSPModel en ppsspp.ini
 AQUI = Path(__file__).resolve().parent
@@ -104,9 +106,10 @@ def main():
     a = p.parse_args()
     a.salida = a.salida.resolve(); a.salida.mkdir(parents=True, exist_ok=True)
     subprocess.run([sys.executable, str(AQUI / "flags/generar.py"), str(a.salida / "flags.gba")], check=True)
-    for n in ("fundido", "afin", "mezcla", "copia", "franjas"):
+    for n in ("fundido", "afin", "mezcla", "copia", "franjas", "sprites"):
         ensamblar(AQUI / n / f"{n}.s", a.salida / f"{n}.gba")
     ensamblar(AQUI / "afin/afin.s", a.salida / "giro.gba", "--defsym", "GIRO=1")
+    ensamblar(AQUI / "sprites/sprites.s", a.salida / "sprites2.gba", "--defsym", "LIBRE=1")
     filas, fallos = [], 0
     for nombre, ruta in PRUEBAS.items():
         ref = AQUI / "referencias" / f"{nombre}.png"

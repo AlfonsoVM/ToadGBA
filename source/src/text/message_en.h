@@ -153,6 +153,7 @@
     [MSG_SPEED_FPS] = "Show FPS : %s",
     [MSG_SPEED_COMPATIBILITY] = "Exact timing : %s",
     [MSG_SPEED_STACK] = "Fast stack : %s",
+    [MSG_SPEED_SPRITE_LIMIT] = "Sprite limit : %s",
     [MSG_HELP_FRAMESKIP] =
       "Skips images only if the game is slow,\n"
       "when it is already late.",
@@ -181,6 +182,10 @@
       "and starts with the next game that\n"
       "you load.",
     [MSG_HELP_STACK] = "Leave it on. Turn it off only if a\ngame fails.",
+    [MSG_HELP_SPRITE_LIMIT] =
+      "As on the GBA, a line with too many\n"
+      "sprites does not show all. Off shows\n"
+      "all of them. Saved for each game.",
     [MSG_FRAMESKIP_AUTO] = "Auto",
     [MSG_FRAMESKIP_MANUAL] = "Always",
     [MSG_FRAMESKIP_OFF] = "Off",

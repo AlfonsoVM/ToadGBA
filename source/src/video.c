@@ -164,6 +164,14 @@ typedef struct
 static RaisedObj ALIGN_DATA raised_obj_list[160][MAX_RAISED_OBJ];
 static u8 ALIGN_DATA raised_obj_count[160];
 
+// In each line, the first OBJ that the GBA does not have time to draw (128 if it draws all)
+static u8 ALIGN_DATA obj_limit[160];
+
+// Cycles that the GBA has to draw the OBJs of a line. The second one is when the program
+// wants to use OAM in H-Blank (bit 5 of DISPCNT).
+#define OBJ_CYCLES         1210
+#define OBJ_CYCLES_HBLANK  954
+
 
 u8 ALIGN_DATA layer_order[16];
 u32 layer_count;
@@ -246,7 +254,7 @@ static void render_scanline_window_bitmap(u16 *scanline, u16 dispcnt);
 static void render_scanline_conditional_tile(u32 start, u32 end, u16 *scanline, u8 enable_flags, u16 dispcnt, u16 bldcnt, TileLayerRenderStruct *layer_renderers);
 static void render_scanline_conditional_bitmap(u32 start, u32 end, u16 *scanline, u8 enable_flags, u16 dispcnt, u16 bldcnt, BitmapLayerRenderStruct *layer_renderers);
 
-static void order_obj(u8 video_mode);
+static void order_obj(u8 video_mode, s32 obj_cycles);
 static void order_layers(u8 layer_flags);
 
 
@@ -3040,7 +3048,7 @@ static void __attribute__((noinline)) add_raised_obj(const ObjBox *obj, const Ob
     {
       const u32 count = raised_obj_count[row];
 
-      if (count < MAX_RAISED_OBJ)
+      if ((count < MAX_RAISED_OBJ) && (box->obj_num < obj_limit[row]))
       {
         RaisedObj *raised = &raised_obj_list[row][count];
 
@@ -3054,8 +3062,94 @@ static void __attribute__((noinline)) add_raised_obj(const ObjBox *obj, const Ob
   }
 }
 
-static void order_obj(u8 video_mode)
+// Finds the lines with more OBJs than the GBA can draw. It starts with OBJ 0, and looking at
+// each one takes 2 cycles. Returns 0 if there is not any.
+
+static u32 __attribute__((noinline)) find_obj_limit(s32 obj_cycles)
 {
+  s16 cycles_left[160];
+  struct { u8 y, y_end; u8 obj_num; s16 cycles; } obj[128];
+  const u16 *oam_ptr = oam_ram;
+  u32 i, row, obj_num, num_obj = 0;
+  u32 limited = 0;
+  s32 total = 0;
+
+  for (obj_num = 0; obj_num < 128; obj_num++, oam_ptr += 4)
+  {
+    const u32 attribute_0 = oam_ptr[0];
+    const u32 attribute_1 = oam_ptr[1];
+    u32 obj_size;
+    s32 x, y, width, height, cycles;
+
+    if ((attribute_0 & 0x0300) == 0x0200)
+      continue;
+
+    obj_size = attribute_0 & 0xC000;
+    obj_size = (obj_size == 0xC000) ? 0 : ((obj_size >> 12) | (attribute_1 >> 14));
+
+    width = obj_width_table[obj_size];
+    height = obj_height_table[obj_size];
+    x = (s32)(attribute_1 << 23) >> 23;
+    y = attribute_0 & 0xFF;
+
+    if (y > 160)
+      y -= 256;
+
+    if ((attribute_0 & 0x0100) != 0)
+    {
+      width <<= (attribute_0 >> 9) & 1;
+      height <<= (attribute_0 >> 9) & 1;
+      cycles = 8 + (width * 2) + ((x < 0) ? x : 0);
+    }
+    else
+    {
+      cycles = width - 2 + ((x < 0) ? (x >> 1) : 0);
+    }
+
+    if (((x + width) <= 0) || (x >= 240) || ((y + height) <= 0) || (y >= 160))
+      continue;
+
+    obj[num_obj].y = (y < 0) ? 0 : y;
+    obj[num_obj].y_end = ((y + height) > 160) ? 160 : (y + height);
+    obj[num_obj].obj_num = obj_num;
+    obj[num_obj].cycles = cycles;
+    num_obj++;
+    total += cycles;
+  }
+
+  // Almost always there are not enough OBJs, even if all of them were in the same line
+  if ((total + (127 * 2)) < obj_cycles)
+    return 0;
+
+  for (row = 0; row < 160; row++)
+    cycles_left[row] = obj_cycles;
+
+  memset(obj_limit, 128, sizeof(obj_limit));
+
+  for (i = 0; i < num_obj; i++)
+  {
+    for (row = obj[i].y; row < obj[i].y_end; row++)
+    {
+      if (cycles_left[row] > (s32)(obj[i].obj_num * 2))
+      {
+        cycles_left[row] -= obj[i].cycles;
+      }
+      else if (obj_limit[row] == 128)
+      {
+        obj_limit[row] = obj[i].obj_num;
+        limited = 1;
+      }
+    }
+  }
+
+  return limited;
+}
+
+// obj_cycles is 0 if there is no limit
+
+static void order_obj(u8 video_mode, s32 obj_cycles)
+{
+  static u32 limited = 1;
   ObjBox box[128];
   ObjBox *box_end = box;
   s32 obj_num;
@@ -3066,6 +3160,16 @@ static void order_obj(u8 video_mode)
   u16 obj_attribute_0, obj_attribute_1, obj_attribute_2;
   u16 current_count;
   u16 *oam_ptr = oam_ram + 508;
+
+  if ((obj_cycles != 0) && (find_obj_limit(obj_cycles) != 0))
+  {
+    limited = 1;
+  }
+  else if (limited != 0)
+  {
+    limited = 0;
+    memset(obj_limit, 128, sizeof(obj_limit));
+  }
 
   // Use simple memset clearing - sprite optimization may affect blending
   memset(obj_priority_count, 0, sizeof(obj_priority_count));
@@ -3150,7 +3254,25 @@ static void order_obj(u8 video_mode)
             box_end++;
           }
 
-          if (obj_mode == 1)
+          if (limited != 0)
+          {
+            if (obj_mode == 2)
+              obj_priority = 4;
+
+            for (row = obj_y; row < obj_y + obj_height; row++)
+            {
+              if (obj_num < obj_limit[row])
+              {
+                current_count = obj_priority_count[row][obj_priority];
+                obj_priority_list[row][obj_priority][current_count] = obj_num;
+                obj_priority_count[row][obj_priority] = current_count + 1;
+
+                if (obj_mode == 1)
+                  obj_alpha_count[row] = 1;
+              }
+            }
+          }
+          else if (obj_mode == 1)
           {
             for (row = obj_y; row < obj_y + obj_height; row++)
             {
@@ -4628,10 +4750,16 @@ static void render_scanline(void)
 
   // If OAM has been modified since the last scanline has been updated then
   // reorder and reprofile the OBJ lists.
-  if (oam_update != 0)
   {
-    order_obj(video_mode);
-    oam_update = 0;
+    static s32 last_obj_cycles = 0;
+    const s32 obj_cycles = (option_sprite_limit == 0) ? 0 : (((dispcnt & 0x20) != 0) ? OBJ_CYCLES_HBLANK : OBJ_CYCLES);
+
+    if ((oam_update != 0) || (obj_cycles != last_obj_cycles))
+    {
+      order_obj(video_mode, obj_cycles);
+      oam_update = 0;
+      last_obj_cycles = obj_cycles;
+    }
   }
 
   dispcnt = (dispcnt & 0xF0FF) | (delay_enabled_bg(dispcnt >> 8, pIO_REG(REG_VCOUNT), video_mode) << 8);

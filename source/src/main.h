@@ -66,6 +66,7 @@ extern u32 option_screen_mag;
 extern u32 option_screen_filter;
 extern u32 option_sound_volume;
 extern u32 option_stack_optimize;
+extern u32 option_sprite_limit;
 extern u32 option_boot_mode;
 extern u32 option_update_backup;
 extern u32 option_screen_capture_format;
