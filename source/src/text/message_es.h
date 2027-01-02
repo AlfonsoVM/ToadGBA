@@ -153,6 +153,7 @@
     [MSG_SPEED_FPS] = "Ver los FPS : %s",
     [MSG_SPEED_COMPATIBILITY] = "Tiempos exactos : %s",
     [MSG_SPEED_STACK] = "Pila rápida : %s",
+    [MSG_SPEED_SPRITE_LIMIT] = "Límite de sprites : %s",
     [MSG_HELP_FRAMESKIP] =
       "Salta imágenes solo si el juego va\n"
       "lento, cuando el retraso ya ha pasado.",
@@ -181,6 +182,10 @@
       "y empieza con el próximo juego que\n"
       "cargues.",
     [MSG_HELP_STACK] = "Déjalo en Sí. Quítalo solo si un\njuego falla.",
+    [MSG_HELP_SPRITE_LIMIT] =
+      "Como en la GBA, si hay demasiados en\n"
+      "una línea faltan algunos. En No salen\n"
+      "todos. Se guarda para cada juego.",
     [MSG_FRAMESKIP_AUTO] = "Auto",
     [MSG_FRAMESKIP_MANUAL] = "Siempre",
     [MSG_FRAMESKIP_OFF] = "No",

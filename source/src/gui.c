@@ -2063,6 +2063,7 @@ static void restore_defaults(void)
   option_clock_speed         = PSP_CLOCK_AUTO;
   option_sound_volume        = 10;
   option_stack_optimize      = 1;
+  option_sprite_limit        = 1;
   option_boot_mode           = 0;
   option_update_backup       = 1;
   option_screen_capture_format = 0;
@@ -2238,7 +2239,8 @@ static void build_menus(void)
     CHOICE(MSG_SPEED_CLOCK, MSG_HELP_CLOCK, &option_clock_speed, clock_speed, NULL),
     CHOICE(MSG_SPEED_FPS, MSG_HELP_FPS, &psp_fps_debug, on_off, NULL),
     CHOICE(MSG_SPEED_COMPATIBILITY, MSG_HELP_COMPATIBILITY, &option_compatibility_mode, on_off, NULL),
-    CHOICE(MSG_SPEED_STACK, MSG_HELP_STACK, &option_stack_optimize, on_off, NULL))
+    CHOICE(MSG_SPEED_STACK, MSG_HELP_STACK, &option_stack_optimize, on_off, NULL),
+    CHOICE(MSG_SPEED_SPRITE_LIMIT, MSG_HELP_SPRITE_LIMIT, &option_sprite_limit, on_off, NULL))
 
   speed_options[4].new_group = 1;
 
@@ -3282,7 +3284,8 @@ static s32 save_game_config_file(void)
     file_options[3] = option_frameskip_type;
     file_options[4] = option_frameskip_value;
     file_options[5] = option_clock_speed + CLOCK_CONFIG_CHOSEN;
-    file_options[6]  = option_sound_volume;
+    // The versions before v1.2 read the volume in the same way, and ignore the rest
+    file_options[6]  = option_sound_volume + ((option_sprite_limit == 0) ? 11 : 0);
 
     for (i = 0; i < 16; i++)
     {
@@ -3417,6 +3420,7 @@ s32 load_game_config_file(void)
       option_frameskip_value = file_options[4];
       option_clock_speed     = read_clock_speed(file_options[5]);
       option_sound_volume   = file_options[6] % 11;
+      option_sprite_limit   = ((file_options[6] / 11) % 2) ^ 1;
 
       for (i = 0; i < 16; i++)
       {
@@ -3448,6 +3452,7 @@ s32 load_game_config_file(void)
   option_frameskip_type = FRAMESKIP_SMART;
   option_frameskip_value = 3;
   option_clock_speed = PSP_CLOCK_AUTO;
+  option_sprite_limit = 1;
 
   return -1;
 }
