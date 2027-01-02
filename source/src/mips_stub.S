@@ -3388,6 +3388,8 @@ no_spsr_restore:
 
 execute_store_cpsr:
   lw $2, REG_CPSR($16)            # $2 = current cpsr
+  collapse_flags_body             # the flags of now, it may not change them
+  ins $5, $0, 8, 20               # bits 8-27 are always 0
   sw $6, REG_PC($16)              # current PC = $6
 
   addiu $sp, $sp, -4

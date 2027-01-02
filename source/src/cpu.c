@@ -394,7 +394,14 @@ static void partial_clear_metadata_thumb(u16 *metadata, u16 *metadata_area_start
 
 #define arm_decode_block_trans()                                              \
   u8 rn = (opcode >> 16) & 0x0F;                                              \
-  u16 reg_list = opcode & 0xFFFF;                                             \
+  u32 reg_list = opcode & 0xFFFF;                                             \
+  u32 list_size = word_bit_count(reg_list);                                   \
+  /* Empty list: only R15, and the base changes as with 16 registers */       \
+  if (reg_list == 0)                                                          \
+  {                                                                           \
+    reg_list = 0x8000;                                                        \
+    list_size = 16;                                                           \
+  }                                                                           \
 
 #define arm_decode_branch()                                                   \
   s32 offset = ((s32)(opcode << 8)) >> 6;                                     \
@@ -2884,13 +2891,20 @@ u8 *block_lookup_address_dual(u32 pc)
 // which cannot have 0xF in the corresponding fields, and msr, which
 // has 0x0F there but doesn't end things (therefore must be special
 // checked against). Because MSR and BX overlap both are checked for.
+// STR, STRH, SWP and the multiplications do not write to R15 either.
 
+#define arm_r15_not_written                                                   \
+ (((opcode & 0x0DB0F000) == 0x0120F000) || /* MSR */                          \
+  ((opcode & 0x0C100000) == 0x04000000) || /* STR */                          \
+  (((opcode & 0x0E000090) == 0x00000090) && /* STRH, SWP, MUL */              \
+   (((opcode & 0x00100000) == 0) || ((opcode & 0x00000060) == 0))))           \
 
 #define arm_exit_point                                                        \
- ((((opcode & 0x0800F000) == 0x0000F000) && ((opcode & 0x0DB0F000) != 0x0120F000)) || /* Rd == R15 && !MSR */ \
+ ((((opcode & 0x0800F000) == 0x0000F000) && !arm_r15_not_written) || /* Rd == R15 */     \
   ((opcode & 0x0FFFFFF0) == 0x012FFF10) || /* BX */                           \
   ((opcode & 0x0F108000) == 0x08108000) || /* LDM R15 in list */              \
   ((opcode & 0x0F108000) == 0x09108000) || /* LDM R15 in list */              \
+  ((opcode & 0x0E10FFFF) == 0x08100000) || /* LDM empty list (R15) */         \
   ((opcode >= 0x0A000000) && (opcode < 0x0F000000)) || /* B, BL, CP */        \
   ((opcode >= 0x0F000000) && (((opcode >> 16) & 0xFF) < 0xF9))) /* SWI */     \
 
@@ -3004,6 +3018,7 @@ u8 *block_lookup_address_dual(u32 pc)
    ((opcode & 0xFF87) == 0x4687) || /* MOV rd, rs (rd == pc) */               \
    ((opcode & 0xFF00) == 0x4700) || /* BX rs */                               \
    ((opcode & 0xFF00) == 0xBD00) || /* POP rlist, pc */                       \
+   ((opcode & 0xF8FF) == 0xC800) || /* LDMIA empty list (pc) */               \
    ((opcode >= 0xF800)))            /* BL label */                            \
 
 #define thumb_opcode_branch                                                   \
@@ -4238,40 +4253,37 @@ void dump_translation_cache(void)
 }
 
 
-void set_cpu_mode(CPU_MODE_TYPE new_mode)
+// R13 and R14 are different in each mode. R8-R12 are different in FIQ mode only: the
+// other modes share them, and they are kept in the ones of MODE_USER.
+void swap_mode_registers(CPU_MODE_TYPE cpu_mode, CPU_MODE_TYPE new_mode)
 {
   s32 i;
-  u32 *reg_base;
+
+  if ((cpu_mode == MODE_FIQ) != (new_mode == MODE_FIQ))
+  {
+    u32 *save_base = reg_mode[(cpu_mode == MODE_FIQ) ? MODE_FIQ : MODE_USER];
+    u32 *load_base = reg_mode[(new_mode == MODE_FIQ) ? MODE_FIQ : MODE_USER];
+
+    for (i = 0; i < 5; i++)
+    {
+      save_base[i] = reg[8 + i];
+      reg[8 + i] = load_base[i];
+    }
+  }
+
+  reg_mode[cpu_mode][5] = reg[REG_SP];
+  reg_mode[cpu_mode][6] = reg[REG_LR];
+  reg[REG_SP] = reg_mode[new_mode][5];
+  reg[REG_LR] = reg_mode[new_mode][6];
+}
+
+void set_cpu_mode(CPU_MODE_TYPE new_mode)
+{
   CPU_MODE_TYPE cpu_mode = reg[CPU_MODE];
 
   if (cpu_mode == new_mode) return;
 
-  reg_base = reg_mode[cpu_mode];
-
-  if (new_mode != MODE_FIQ)
-  {
-    reg_base[5] = reg[REG_SP];
-    reg_base[6] = reg[REG_LR];
-  }
-  else
-  {
-    for (i = 8; i < 15; i++)
-      reg_base[i - 8] = reg[i];
-  }
-
-  reg_base = reg_mode[new_mode];
-
-  if (cpu_mode != MODE_FIQ)
-  {
-    reg[REG_SP] = reg_base[5];
-    reg[REG_LR] = reg_base[6];
-  }
-  else
-  {
-    for (i = 8; i < 15; i++)
-      reg[i] = reg_base[i - 8];
-  }
-
+  swap_mode_registers(cpu_mode, new_mode);
   reg[CPU_MODE] = new_mode;
 }
 

@@ -161,6 +161,7 @@ typedef enum {
 
 
 void set_cpu_mode(CPU_MODE_TYPE new_mode);
+void swap_mode_registers(CPU_MODE_TYPE cpu_mode, CPU_MODE_TYPE new_mode);
 
 u32 execute_load_u8(u32 address);
 u32 execute_load_u16(u32 address);
